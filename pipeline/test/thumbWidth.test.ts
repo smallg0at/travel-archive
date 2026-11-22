@@ -247,6 +247,19 @@ describe("resized", () => {
     expect((await readdir(join(tmp, "data", "thumbs", "full"))).filter((n) => /\.w1919\.bin$/.test(n))).toHaveLength(0);
   });
 
+  it("refuses a width that is not a finite number", async () => {
+    // Clamping NaN up to 4096 would turn a prefetch's arithmetic bug into the
+    // most expensive encode on the ladder, and the caller would never find out
+    // it had asked for nothing sensible.
+    await store.writeThumb("full", "NAN!1", await jpeg(800, 600));
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => media.snapWidth(bad)).toThrow(RangeError);
+      await expect(media.resized("full", "NAN!1", bad)).rejects.toThrow(RangeError);
+    }
+    const names = await readdir(join(tmp, "data", "thumbs", "full"));
+    expect(names.some((n) => /\.w(4096|NaN|Infinity)\.bin$/.test(n))).toBe(false);
+  });
+
   it("does not enlarge a source smaller than the request", async () => {
     await store.writeThumb("full", "SMALL!1", await jpeg(400, 200));
     const made = await media.resized("full", "SMALL!1", 1920);

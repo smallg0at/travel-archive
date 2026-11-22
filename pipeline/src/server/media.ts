@@ -249,9 +249,15 @@ export type WidthRequest =
  * otherwise be free to put `.w1919.bin` on disk next to `.w1920.bin`, which is
  * exactly the pair the ladder exists to prevent. Snapping here as well makes the
  * rule a property of the cache rather than of one caller's discipline.
+ *
+ * A non-finite width is refused rather than clamped. Clamping would turn a bug in
+ * a prefetch - a division that produced `NaN`, a filter that produced `Infinity` -
+ * into a 4096px encode, the most expensive rung there is, and the caller would
+ * never learn it asked for nothing sensible. `parseWidth()` rejects such input at
+ * the HTTP door, so this only fires for direct callers.
  */
 export function snapWidth(width: number): number {
-  if (!Number.isFinite(width)) return MAX_WIDTH;
+  if (!Number.isFinite(width)) throw new RangeError(`width must be a finite number, got ${width}`);
   const n = Math.ceil(width);
   if (n <= MIN_WIDTH) return MIN_WIDTH;
   return WIDTH_LADDER.find((w) => w >= n) ?? MAX_WIDTH;
