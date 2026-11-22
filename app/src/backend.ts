@@ -319,8 +319,9 @@ export async function healthResult(): Promise<HealthResult> {
  */
 const THUMB_CACHE_VERSION = 2;
 
-export function localThumbUrl(itemId: string, size: "medium" | "large" | "full"): string {
-  return `${BACKEND}/thumb/${size}/${encodeURIComponent(itemId)}?v=${THUMB_CACHE_VERSION}`;
+export function localThumbUrl(itemId: string, size: "medium" | "large" | "full", width?: number): string {
+  const w = width ? `&w=${Math.round(width)}` : "";
+  return `${BACKEND}/thumb/${size}/${encodeURIComponent(itemId)}?v=${THUMB_CACHE_VERSION}${w}`;
 }
 
 /**

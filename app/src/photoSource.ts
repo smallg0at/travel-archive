@@ -40,8 +40,13 @@ export interface ThumbnailSource {
   /**
    * A URL for the original file, when this source can serve one. The lightbox
    * had no cache at any layer before this existed.
+   *
+   * `width` asks for a resized copy instead of the original bytes. The local
+   * server answers one from its own cache (`?w=`), and its ladder is what
+   * decides the exact size; a source that cannot resize ignores it and returns
+   * the original, which is still a correct answer.
    */
-  fullUrl?(itemId: string): string;
+  fullUrl?(itemId: string, width?: number): string;
   /**
    * A URL for the original video, streamed with range requests. Separate from
    * `fullUrl`, which reads the whole file — fine for a photo, fatal for a
@@ -95,7 +100,7 @@ export const localServerSource: ThumbnailSource = {
   crossOrigin: "use-credentials",
   url: async (itemId, size) => localThumbUrl(itemId, size),
   sizes: (ids, size) => localThumbSizes(ids, size),
-  fullUrl: (itemId) => localThumbUrl(itemId, "full"),
+  fullUrl: (itemId, width) => localThumbUrl(itemId, "full", width),
   videoUrl: (itemId) => localVideoUrl(itemId),
   warm: (ids, size) => warmThumbnails(ids, size as "medium" | "large"),
 };

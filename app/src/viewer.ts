@@ -659,6 +659,25 @@ async function showVideo(photo: PhotoRecord, mine: number): Promise<void> {
   });
 }
 
+/**
+ * The width to ask the local server for when the lightbox loads an original.
+ *
+ * A 4–6MB original is more than the screen can use: at 2048 the copy is a
+ * quarter of the bytes and still two device pixels per CSS pixel on a 1080p
+ * display. Only the local server can make one (`?w=`); the Graph path has no
+ * resize, so this returns undefined there and the original is fetched as before.
+ * The server snaps it to its ladder and reports the width it actually produced,
+ * so an 800px source stays 800 rather than being upscaled.
+ */
+function lightboxWidth(): number | undefined {
+  if (!thumbnailSource()?.fullUrl) return undefined;
+  const dpr = window.devicePixelRatio || 1;
+  const edge = Math.max(window.innerWidth || 0, window.innerHeight || 0);
+  const want = Math.round(edge * dpr);
+  if (!Number.isFinite(want) || want <= 0) return undefined;
+  return Math.min(2048, Math.max(320, want));
+}
+
 async function show(index: number): Promise<void> {
   if (!session) return;
   session.index = index;
@@ -702,7 +721,7 @@ async function show(index: number): Promise<void> {
     if (mine !== token) return;
   }
 
-  const url = await loadFullPhoto(photo.id);
+  const url = await loadFullPhoto(photo.id, lightboxWidth());
   if (mine !== token) {
     if (url) releaseFullPhoto(url);
     return;
