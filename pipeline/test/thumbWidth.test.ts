@@ -231,6 +231,22 @@ describe("cacheStats", () => {
 });
 
 describe("resized", () => {
+  it("snaps a width it is handed directly, not only through the route", async () => {
+    // The route goes through parseWidth(); a prefetch or a warm-up loop calls
+    // resized() itself. 1919 must not become a second file beside 1920, so the
+    // ladder is applied where the cache key is made.
+    await store.writeThumb("full", "SNAP!1", await jpeg(2400, 1800));
+    const made = await media.resized("full", "SNAP!1", 1919);
+    expect(made?.width).toBe(1920);
+
+    const names = await readdir(join(tmp, "data", "thumbs", "full"));
+    expect(names.some((n) => /\.w1919\.bin$/.test(n))).toBe(false);
+
+    const again = await media.resized("full", "SNAP!1", 1919);
+    expect(again?.width).toBe(1920);
+    expect((await readdir(join(tmp, "data", "thumbs", "full"))).filter((n) => /\.w1919\.bin$/.test(n))).toHaveLength(0);
+  });
+
   it("does not enlarge a source smaller than the request", async () => {
     await store.writeThumb("full", "SMALL!1", await jpeg(400, 200));
     const made = await media.resized("full", "SMALL!1", 1920);
@@ -238,14 +254,15 @@ describe("resized", () => {
   });
 
   it("applies the EXIF orientation before resizing", async () => {
-    // 400x200 stored sideways with orientation 6 (rotate 90° clockwise): the
-    // right answer is 100x200. Resizing the unrotated pixels would give 100x50,
-    // a photograph of nothing, and it only shows up on phone photos.
+    // 400x200 stored sideways with orientation 6 (rotate 90° clockwise): upright
+    // it is 200x400, so a 160 request gives 160x320. Resizing the unrotated
+    // pixels would give 160x80, a photograph of nothing, and it only shows up on
+    // phone photos.
     await store.writeThumb("full", "EXIF!1", await jpeg(400, 200, 6));
-    const made = await media.resized("full", "EXIF!1", 100);
+    const made = await media.resized("full", "EXIF!1", 160);
     const meta = await sharp(made!.bytes).metadata();
-    expect(meta.width).toBe(100);
-    expect(meta.height).toBe(200);
+    expect(meta.width).toBe(160);
+    expect(meta.height).toBe(320);
   });
 
   it("answers an oversized request with the source's own bytes", async () => {
@@ -317,13 +334,13 @@ describe("resized", () => {
     const png = await sharp(raw, { raw: { width: 200, height: 100, channels: 4 } }).png().toBuffer();
     await store.writeThumb("full", "ALPHA!1", png);
 
-    const made = await media.resized("full", "ALPHA!1", 100);
+    const made = await media.resized("full", "ALPHA!1", 160);
     const { data, info } = await sharp(made!.bytes).raw().toBuffer({ resolveWithObject: true });
     const pixel = (x: number, y: number) => {
       const i = (y * info.width + x) * info.channels;
       return [data[i], data[i + 1], data[i + 2]];
     };
-    expect(info.width).toBe(100);
+    expect(info.width).toBe(160);
     // JPEG is lossy, so this is "white" and "blue" rather than 255/0 exact — the
     // point is which of the two the transparent half became.
     const [r1, g1, b1] = pixel(5, 25);

@@ -241,6 +241,22 @@ export type WidthRequest =
   | { kind: "width"; width: number }
   | { kind: "invalid"; reason: string };
 
+/**
+ * The rung a requested width lands on, computed one way for every caller.
+ *
+ * `parseWidth()` is the door the HTTP route goes through, but `resized()` is a
+ * function other code may call directly — a prefetch or a warm-up loop would
+ * otherwise be free to put `.w1919.bin` on disk next to `.w1920.bin`, which is
+ * exactly the pair the ladder exists to prevent. Snapping here as well makes the
+ * rule a property of the cache rather than of one caller's discipline.
+ */
+export function snapWidth(width: number): number {
+  if (!Number.isFinite(width)) return MAX_WIDTH;
+  const n = Math.ceil(width);
+  if (n <= MIN_WIDTH) return MIN_WIDTH;
+  return WIDTH_LADDER.find((w) => w >= n) ?? MAX_WIDTH;
+}
+
 export function parseWidth(raw: string | null | undefined): WidthRequest {
   if (raw === null || raw === undefined) return { kind: "none" };
   const text = raw.trim();
@@ -249,8 +265,7 @@ export function parseWidth(raw: string | null | undefined): WidthRequest {
   const n = Number(text);
   if (n < MIN_WIDTH) return { kind: "invalid", reason: `?w=${text} is below the smallest width, ${MIN_WIDTH}` };
   if (n > MAX_WIDTH) return { kind: "invalid", reason: `?w=${text} is above the largest width, ${MAX_WIDTH}` };
-  const snapped = WIDTH_LADDER.find((w) => w >= n) ?? MAX_WIDTH;
-  return { kind: "width", width: snapped };
+  return { kind: "width", width: snapWidth(n) };
 }
 
 /** A resized image and the width it actually came out at. */
@@ -259,24 +274,6 @@ export interface ResizedImage {
   width: number;
 }
 
-/**
- * One image at a chosen width, cached as its own variant.
- *
- * The reason this exists: an original is ~4–6MB and a `large` is 800px, so a
- * caller that wanted a 1920px picture to lay into a timeline had no answer
- * between "download 6MB" and "upscale a thumbnail". The lightbox wanted the
- * same thing for a different reason — filling a 4K screen from an 800px
- * rendition looks like a soft photo rather than a small one.
- *
- * `rotate()` first, because phone photos carry the orientation in EXIF and
- * resizing the un-rotated pixels makes a portrait picture come out sideways.
- * JPEG at 82 rather than "whatever the source was": the variant is a working
- * copy, and a 1920 PNG would be larger than the original it came from.
- *
- * The returned width is read back from the image, not assumed: `withoutEnlargement`
- * means a request for 1920 on an 800px source answers 800, and the caller is
- * told that rather than left to discover it by measuring.
- */
 /**
  * A variant that is already on disk, with the width it really has.
  *
@@ -300,7 +297,28 @@ export async function cachedResized(
   return { bytes: cached, width: meta.width ?? width };
 }
 
+/**
+ * One image at a chosen width, cached as its own variant.
+ *
+ * The reason this exists: an original is ~4–6MB and a `large` is 800px, so a
+ * caller that wanted a 1920px picture to lay into a timeline had no answer
+ * between "download 6MB" and "upscale a thumbnail". The lightbox wanted the
+ * same thing for a different reason — filling a 4K screen from an 800px
+ * rendition looks like a soft photo rather than a small one.
+ *
+ * `rotate()` first, because phone photos carry the orientation in EXIF and
+ * resizing the un-rotated pixels makes a portrait picture come out sideways.
+ * JPEG at 82 rather than "whatever the source was": the variant is a working
+ * copy, and a 1920 PNG would be larger than the original it came from.
+ *
+ * The returned width is read back from the image, not assumed: `withoutEnlargement`
+ * means a request for 1920 on an 800px source answers 800, and the caller is
+ * told that rather than left to discover it by measuring.
+ */
 export async function resized(size: ThumbSize, itemId: string, width: number): Promise<ResizedImage | null> {
+  // Snapped here too, not only in `parseWidth()`: a caller that arrives with 1919
+  // must not put `.w1919.bin` beside `.w1920.bin` for one picture.
+  width = snapWidth(width);
   const cached = await cachedResized(size, itemId, width);
   if (cached) return cached;
 
