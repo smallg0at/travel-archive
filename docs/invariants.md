@@ -220,6 +220,19 @@ blob is the whole day's text pasted together — fine to match, useless to displ
 The Harness bundle (`integrations/dsh/index.js`) hit both; ask it for a language
 and it reads shards instead.
 
+**A gate on the index is not a gate on the shard.** `searchIndex.ts` filters with
+`!mayBeAnalyzed(photo) || withheldFromSummaries(photo)` so withheld screenshots
+never reach `search.json` — but they are still in `photos/<yyyy-mm>.json`,
+because the owner's own timeline shows the owner their screenshots. Any second
+reader that goes to the shards for another reason (the bundle does, for `lang=`,
+since search captions are lowercased) re-opens the gate it thought was closed:
+the bundle listed seven such ids for one day and answered an `archive_photo` with
+the file name (an app name and a timestamp), the pixel size and three URLs that
+download the picture. Measured fix: that query went from 7 rows to 0 and 83 of
+178 photos in the month are kept out. Apply both predicates wherever shards are
+read, or redact in the shard response itself — a rule each reader must remember
+is a rule one of them will forget.
+
 **`ui` is live; never snapshot it at module load.** `i18n` swaps its table
 when `restorePrefs` learns the archive's language after the modules have
 loaded, and ES imports see the new object only when the property is read at

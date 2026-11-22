@@ -412,6 +412,126 @@ async function main() {
     await rm(demo, { recursive: true, force: true })
   }
 
+  // A photo the archive withholds must not come back through the back door.
+  // `search.json` leaves these out by design (searchIndex.ts), but `lang=` reads
+  // the month shards, which still hold them because the app's timeline is for the
+  // owner. Their file names carry an app name and a timestamp, and their rendition
+  // URLs download the picture: neither belongs in an answer to a remote reader.
+  const held = await mkdtemp(join(tmpdir(), 'archive-held-'))
+  try {
+    await mkdir(join(held, 'photos'), { recursive: true })
+    await mkdir(join(held, 'i18n', 'zh-Hans', 'photos'), { recursive: true })
+    const at = '2020-02-02T10:00:00.000Z'
+    const { textKey } = mod.internals
+    await writeFile(
+      join(held, 'search.json'),
+      JSON.stringify({
+        schemaVersion: 2,
+        builtAt: at,
+        idPrefix: 'DEMO!',
+        photos: [['2', '2020-02-02', 'an ordinary photo', '']],
+        days: [],
+        trips: [],
+      }),
+    )
+    await writeFile(
+      join(held, 'index.json'),
+      JSON.stringify({
+        schemaVersion: 14,
+        generatedAt: at,
+        months: [{ month: '2020-02', label: 'February 2020', photoCount: 4, representativeCount: 4, analyzedCount: 4 }],
+        sections: [],
+      }),
+    )
+    await writeFile(
+      join(held, 'photos', '2020-02.json'),
+      JSON.stringify({
+        month: '2020-02',
+        generatedAt: at,
+        photos: {
+          'DEMO!2': { id: 'DEMO!2', takenAt: at, caption: 'an ordinary photo', width: 100, height: 100 },
+          'DEMO!s1': {
+            id: 'DEMO!s1',
+            takenAt: at,
+            caption: 'wechat screenshot text',
+            fileName: 'Screenshot_2020-02-02-10-00-00-000_com.tencent.mm.jpg',
+            width: 1200,
+            height: 2670,
+            screenshot: { sourceApp: 'com.tencent.mm', analyzable: false },
+          },
+          'DEMO!3': { id: 'DEMO!3', takenAt: at, caption: 'a flagged photo', width: 100, height: 100, sensitive: { kinds: ['card'], samples: [], notices: [], flaggedAt: at, dismissed: false } },
+          'DEMO!4': { id: 'DEMO!4', takenAt: at, caption: 'a dismissed photo', width: 100, height: 100, sensitive: { kinds: ['card'], samples: [], notices: [], flaggedAt: at, dismissed: true } },
+        },
+      }),
+    )
+    await writeFile(
+      join(held, 'i18n', 'zh-Hans', 'index.json'),
+      JSON.stringify({
+        lang: 'zh-Hans',
+        sourceLang: 'en',
+        generatedAt: at,
+        entries: {
+          [textKey('an ordinary photo')]: { t: '一张普通的照片', via: 'mt' },
+          [textKey('wechat screenshot text')]: { t: '微信截图文字', via: 'mt' },
+        },
+      }),
+    )
+    await writeFile(
+      join(held, 'i18n', 'zh-Hans', 'photos', '2020-02.json'),
+      JSON.stringify({
+        lang: 'zh-Hans',
+        sourceLang: 'en',
+        generatedAt: at,
+        entries: {
+          [textKey('an ordinary photo')]: { t: '一张普通的照片', via: 'mt' },
+          [textKey('wechat screenshot text')]: { t: '微信截图文字', via: 'mt' },
+        },
+      }),
+    )
+    const heldTools = await mount(mod, { baseUrl: DEAD, dataDir: held, cacheTtlMs: 0 })
+
+    const leaky = await run(heldTools, 'archive_search', { q: 'wechat', month: '2020-02', lang: 'zh-Hans' })
+    check(
+      'a language search never lists a withheld screenshot',
+      Boolean(leaky.text && !leaky.text.includes('s1') && !leaky.text.includes('微信截图文字')),
+      firstLine(leaky.text ?? leaky.error),
+    )
+    check(
+      'it says how many photos it kept out',
+      /2 kept out \(withheld screenshot or sensitive\)/.test(leaky.text ?? ''),
+      firstLine(leaky.text ?? leaky.error),
+    )
+
+    const still = await run(heldTools, 'archive_search', { q: 'ordinary', month: '2020-02', lang: 'zh-Hans' })
+    check(
+      'an ordinary photo still comes back through the language path',
+      Boolean(still.text?.includes('一张普通的照片')),
+      firstLine(still.text ?? still.error),
+    )
+
+    const heldPhoto = await run(heldTools, 'archive_photo', { id: 's1', month: '2020-02' })
+    check(
+      'a withheld photo is refused, naming only the reference',
+      Boolean(heldPhoto.text && /withheld screenshot/.test(heldPhoto.text) && !/Screenshot_2020/.test(heldPhoto.text) && !/\/thumb\//.test(heldPhoto.text) && !/1200×/.test(heldPhoto.text)),
+      firstLine(heldPhoto.text ?? heldPhoto.error),
+    )
+    const allowed = await run(heldTools, 'archive_photo', { id: 's1', month: '2020-02', allowWithheld: true })
+    check(
+      'allowWithheld=true reads it, out loud',
+      Boolean(allowed.text && /Screenshot_2020/.test(allowed.text) && /allowWithheld=true/.test(allowed.text) && /\/thumb\//.test(allowed.text)),
+      firstLine(allowed.text ?? allowed.error),
+    )
+    const sensitive = await run(heldTools, 'archive_photo', { id: '3', month: '2020-02' })
+    const dismissed = await run(heldTools, 'archive_photo', { id: '4', month: '2020-02' })
+    check(
+      'a sensitive photo is withheld, a dismissed one is not',
+      Boolean(/withheld screenshot/.test(sensitive.text ?? '') && /a dismissed photo/.test(dismissed.text ?? '')),
+      `3 → ${firstLine(sensitive.text ?? sensitive.error)}`,
+    )
+  } finally {
+    await rm(held, { recursive: true, force: true })
+  }
+
   // A server that accepts the connection and never answers is the expensive case:
   // every route waits for the timeout, and `archive_status` reads two routes.
   const hang = await serveWith(() => {})

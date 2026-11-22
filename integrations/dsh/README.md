@@ -128,6 +128,42 @@ It is **not** in the running build yet, so the paragraph above is still the trut
 here; once a package carries it, the three rendition lines in `runPhoto` should
 say so, and `?w=abs` should stop looking like success.
 
+## What it will not hand over
+
+`search.json` leaves withheld photos out by design — `searchIndex.ts:72` drops
+anything `!mayBeAnalyzed(photo) || withheldFromSummaries(photo)`, which is how
+screenshots of apps that are not on the description allowlist, and photos flagged
+sensitive, stay out of every summary. The month **shards** still contain them,
+because the owner's own timeline shows the owner their screenshots. `lang=` reads
+the shards, so before this was fixed it was a way around that gate:
+
+```
+archive_search q=2026-11-18 month=2026-11 lang=zh-Hans brief=true   # before the fix
+→ 7 rows, every id !s…, place —
+  · 2EDA5BB960073185!sec89a18847bf4e00a57c3423a50eaa50
+archive_photo id=<that> month=2026-11
+→ File: Screenshot_2026-11-18-23-32-02-261_com.tencent.mm.jpg   ← app name + time
+  Source: 1200×2670 · 0.6 MB, and three URLs that download the picture
+```
+
+Nothing about those photos is secret to the owner; all of it is a leak to a model
+on the other end of a connection. Both tools now apply the same two predicates
+(`pipeline/src/screenshots.ts:85`, `pipeline/src/sensitive.ts:227`), copied into
+`withheld()`:
+
+- a `lang=` search skips them, and the header says how many it skipped —
+  measured on the real archive, the query above went from **7 rows to 0**, with
+  `· 83 kept out (withheld screenshot or sensitive)` out of 178 photos scanned.
+- `archive_photo` on such an id answers one line — `…!sec89a… · withheld
+  screenshot` — with **no caption, file name, size or rendition URL**, before any
+  of that is computed. The owner can read one by naming it and passing
+  `allowWithheld: true`, and then the answer says so in its first line.
+
+The reader's own app is unaffected: this is a rule about what leaves the machine,
+not about what the archive holds. The durable fix belongs in the pipeline — a
+shard response that redacts these records would protect every reader, not just
+this one — and it is not in scope here.
+
 ## What it refuses to answer quietly
 
 Five failures that look like answers, each found by breaking the server on
@@ -203,7 +239,19 @@ After a restart, the same thing through the real tools:
 archive_status
 archive_search q=Dalian
 archive_search q=博物馆 month=2024-11 lang=zh-Hans
+archive_photo id=<a !s… id from a screenshot day>    # must answer "withheld screenshot"
 ```
+
+## The icon
+
+`icon.svg` is `docs/brand/app-icon.svg` copied verbatim: the project's own mark —
+the Polaroid card, the coral pin, the Naze Tower — rather than a symbol invented
+for the plugin. Rasterised at the sizes it is seen at, 128 and 56 read cleanly; at
+32 the card's margin and the tower collapse, which is `docs/brand/README.md`'s
+known rule ("at 32px and below… a pixel-grid pass is drawn separately if one is
+needed"). No such pass is applied here: the plugin is decoration in a list next to
+its own name, and a second set of marks would be a second thing to keep in sync
+with the brand.
 
 ## Deliberately not here
 

@@ -451,6 +451,24 @@ function translated(table, original, edit) {
   return { text: original, via: 'original' }
 }
 
+/**
+ * Whether a photo must stay out of a remote reader's answer.
+ *
+ * Two gates, copied from the pipeline rather than reinvented, because `lang=`
+ * reads the month shards and would otherwise step around both: `searchIndex.ts`
+ * keeps these photos out of `search.json`, and the shards still hold them because
+ * the app's own timeline shows the owner their screenshots. A screenshot whose
+ * source app is not allowlisted (`mayBeAnalyzed`, `pipeline/src/screenshots.ts:85`)
+ * is never described, and a photo flagged sensitive (`withheldFromSummaries`,
+ * `pipeline/src/sensitive.ts:227`) is kept out of summaries — the sum of those is
+ * "do not hand this to a model that is not the owner".
+ */
+function withheld(photo) {
+  const screenshot = photo?.screenshot
+  if (screenshot && screenshot.analyzable !== true) return true
+  return Boolean(photo?.sensitive) && !photo.sensitive?.dismissed
+}
+
 /** Which languages the archive offers, as `{ source, available }`. */
 function languagesOf(index) {
   const langs = index?.languages
@@ -715,6 +733,7 @@ async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief 
   let found = []
   let scanned = 0
   let translatedCount = 0
+  let withheldCount = 0
 
   if (!language) {
     const monthFilter = isMonth(month) ? month : null
@@ -754,6 +773,13 @@ async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief 
         const date = typeof photo?.takenAt === 'string' ? photo.takenAt.slice(0, 10) : ''
         if (isDate(from) && date < from) continue
         if (isDate(to) && date > to) continue
+        // A withheld screenshot is in the shard (the owner's own timeline shows
+        // them) but not in search.json, so reading the shard must apply the same
+        // gate — otherwise `lang=` would be a way to list what the index refuses.
+        if (withheld(photo)) {
+          withheldCount += 1
+          continue
+        }
         scanned += 1
         const original = typeof photo?.caption === 'string' ? photo.caption : ''
         const shown = translated(table, original).text
@@ -780,7 +806,7 @@ async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief 
 
   const more = found.length > skip + page.length
   out.push(
-    `search "${needle}" in ${scopeText} · ${found.length} hit(s) · ${order === 'newest' ? 'newest first' : 'oldest first'}${more || skip > 0 ? `, showing ${page.length} from offset ${number(skip)}` : ''} · ${terse ? 'brief' : language ? `lang ${language}` : 'lang original'} · scanned ${number(scanned)} photo(s)`,
+    `search "${needle}" in ${scopeText} · ${found.length} hit(s) · ${order === 'newest' ? 'newest first' : 'oldest first'}${more || skip > 0 ? `, showing ${page.length} from offset ${number(skip)}` : ''} · ${terse ? 'brief' : language ? `lang ${language}` : 'lang original'} · scanned ${number(scanned)} photo(s)${withheldCount > 0 ? ` · ${number(withheldCount)} kept out (withheld screenshot or sensitive)` : ''}`,
   )
   if (found.length === 0) {
     out.push(
@@ -1048,7 +1074,7 @@ async function runTrip({ id, name, date, lang, days: daysArg, day, offset: offse
  * The thumbnail is a URL rather than an image because the tool result is text;
  * the reader (or the app) is what turns it into pixels.
  */
-async function runPhoto({ id, month, date, lang }) {
+async function runPhoto({ id, month, date, lang, allowWithheld }) {
   const raw = typeof id === 'string' ? id.trim() : ''
   if (!raw) throw new ArchiveError('usage', 'archive_photo needs id — the short reference archive_search printed (p2615), the bare suffix, or the full id (…!2615).')
 
@@ -1107,12 +1133,31 @@ async function runPhoto({ id, month, date, lang }) {
     )
   }
 
+  // The shard holds photos `search.json` refuses, because the app's timeline is
+  // for the owner. Reading one by id would otherwise hand a remote reader the
+  // file name (an app name and a timestamp), the pixel size and three downloadable
+  // URLs for a photo the archive never describes — so this gate comes before any
+  // of that is even computed, and the override is named rather than implied.
+  const readingWithheld = withheld(photo)
+  if (readingWithheld && allowWithheld !== true) {
+    return [
+      joinParts([aliasOf(fullId) === fullId ? fullId : `${aliasOf(fullId)} (${fullId})`, 'withheld screenshot']),
+      'This photo is kept out of remote readers: a screenshot whose source app is not on the',
+      'description allowlist, or one flagged sensitive. The archive holds it — the app shows it',
+      'to its owner — but it gives out no caption, file name, size or rendition URL.',
+      'Its owner can read it by calling again with allowWithheld=true.',
+    ].join('\n')
+  }
+
   const table = language ? await translationsFor(language, `/archive/i18n/${language}/shard/${targetMonth}`) : null
   const caption = translated(table, photo.caption).text
   const tags = Array.isArray(photo.tags) ? photo.tags.map((t) => translated(table, t).text) : []
   const place = translated(table, photo.place).text
 
   const out = [banner(shardEntry)]
+  if (readingWithheld) {
+    out.push('⚠ Withheld photo read with allowWithheld=true — its file name, size and renditions are below on purpose.')
+  }
   const reference = aliasOf(fullId)
   out.push(joinParts([reference === fullId ? fullId : `${reference} (${fullId})`, photo.takenAt ?? '—', place, photo.contentType]))
 
@@ -1342,6 +1387,11 @@ const TOOLS = [
         month: { type: 'string', description: 'YYYY-MM the photo is filed under; only needed when the index cannot place the id.' },
         date: { type: 'string', description: 'YYYY-MM-DD of the photo, as an alternative to month.' },
         lang: { type: 'string', description: 'Read in this translation language, e.g. "zh-Hans". Pass it whenever the user writes in a language other than English — omitted, the text comes back in English and you end up translating by hand.' },
+        allowWithheld: {
+          type: 'boolean',
+          description:
+            'Read a photo the archive withholds from remote readers: a screenshot whose source app is not on the allowlist, or one flagged sensitive. Off by default, and the answer must stay on this machine — only the owner, and only when they asked for that photo by name, may set this.',
+        },
       },
       required: ['id'],
       additionalProperties: false,
