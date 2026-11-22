@@ -717,3 +717,17 @@ service, `AI_PROVIDER`) and Settings' screenshot section (the services on this
 machine, `SCREENSHOT_PROVIDER`). The only difference is the list, so a service
 cannot tell the reader one story in one place and another in the other.
 
+**A cache file's name is a claim about its contents, and the count must agree
+with it.** Thumbnail variants are named `<hash>.w<width>.bin`, so `cacheStats()`
+can count them apart from the renditions they were made from — a resize is a
+working copy, not another photograph. The first version of the `?w=` shortcut
+("the source is already narrower than the ask, so answer with its own bytes")
+still wrote those bytes to disk under the *requested* width, which put an 800px
+picture behind `.w960.bin`, `.w1280.bin`, `.w4096.bin`: one 800px photo held
+three times, `variants.count` claiming three pictures, and a filename saying
+something the file was not. Measured, not assumed: 1 source file and
+`variants {count: 3, bytes: 9357}` before; 1 file and `variants {count: 0}` after
+the write was dropped. When a derived artifact is not actually derived, store
+nothing — the re-derivation (a cache read plus a header parse) is cheaper than a
+copy under a name that lies.
+
