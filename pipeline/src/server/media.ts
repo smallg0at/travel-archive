@@ -8,10 +8,11 @@
 
 import { readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import sharp from "sharp";
 import { getCachedAccessToken } from "../auth.js";
 import { downloadPhotoBuffer, downloadThumbnailBuffer, GraphError } from "../graph.js";
 import { dataFile } from "../paths.js";
-import { thumbSize, writeThumb, type ThumbSize } from "../thumbStore.js";
+import { readThumb, thumbSize, writeThumb, type ThumbSize } from "../thumbStore.js";
 
 /** The sizes the cache holds — re-exported so routes can name one. */
 export type { ThumbSize };
@@ -208,6 +209,141 @@ export async function clearCache(sizes: ThumbSize[], keep: Set<string>): Promise
 export function imageType(bytes: Buffer): string {
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return "image/png";
   return "image/jpeg";
+}
+
+/**
+ * The widths a caller may ask for, and the words used to refuse a bad one.
+ *
+ * A ladder rather than "any number between 160 and 4096": the width is part of
+ * the cache key, so `?w=1919` next to `?w=1920` would otherwise be two resizes
+ * and two files for one picture nobody can tell apart. A request is rounded *up*
+ * to the next rung, which is the direction that never loses detail.
+ *
+ * `160` is the smallest thing still worth looking at and `4096` the largest
+ * original this library holds. Nothing is enlarged beyond its source: a 1920
+ * request on an 800px file answers 800, and says so in `X-Image-Width` rather
+ * than pretending the ceiling did not apply.
+ */
+export const MIN_WIDTH = 160;
+export const MAX_WIDTH = 4096;
+export const WIDTH_LADDER: readonly number[] = [160, 240, 320, 480, 640, 800, 960, 1280, 1920, 2560, 3200, 4096];
+
+/**
+ * What `?w=` asked for, including the ways it can be wrong.
+ *
+ * Three outcomes rather than "a number or nothing", because "nothing" and
+ * "garbage" are different answers: a caller that sent `?w=abc` and got the 6MB
+ * original back would reasonably conclude the parameter worked, which is the
+ * class of quiet wrong answer this codebase refuses.
+ */
+export type WidthRequest =
+  | { kind: "none" }
+  | { kind: "width"; width: number }
+  | { kind: "invalid"; reason: string };
+
+export function parseWidth(raw: string | null | undefined): WidthRequest {
+  if (raw === null || raw === undefined) return { kind: "none" };
+  const text = raw.trim();
+  if (text === "") return { kind: "invalid", reason: "?w= is empty" };
+  if (!/^\d+$/.test(text)) return { kind: "invalid", reason: `?w=${text} is not a whole number of pixels` };
+  const n = Number(text);
+  if (n < MIN_WIDTH) return { kind: "invalid", reason: `?w=${text} is below the smallest width, ${MIN_WIDTH}` };
+  if (n > MAX_WIDTH) return { kind: "invalid", reason: `?w=${text} is above the largest width, ${MAX_WIDTH}` };
+  const snapped = WIDTH_LADDER.find((w) => w >= n) ?? MAX_WIDTH;
+  return { kind: "width", width: snapped };
+}
+
+/** A resized image and the width it actually came out at. */
+export interface ResizedImage {
+  bytes: Buffer;
+  width: number;
+}
+
+/**
+ * One image at a chosen width, cached as its own variant.
+ *
+ * The reason this exists: an original is ~4–6MB and a `large` is 800px, so a
+ * caller that wanted a 1920px picture to lay into a timeline had no answer
+ * between "download 6MB" and "upscale a thumbnail". The lightbox wanted the
+ * same thing for a different reason — filling a 4K screen from an 800px
+ * rendition looks like a soft photo rather than a small one.
+ *
+ * `rotate()` first, because phone photos carry the orientation in EXIF and
+ * resizing the un-rotated pixels makes a portrait picture come out sideways.
+ * JPEG at 82 rather than "whatever the source was": the variant is a working
+ * copy, and a 1920 PNG would be larger than the original it came from.
+ *
+ * The returned width is read back from the image, not assumed: `withoutEnlargement`
+ * means a request for 1920 on an 800px source answers 800, and the caller is
+ * told that rather than left to discover it by measuring.
+ */
+/**
+ * A variant that is already on disk, with the width it really has.
+ *
+ * Separated from `resized()` so the route can answer a repeated request without
+ * spending a rate-limit token: the limiter exists to protect Graph and the CPU,
+ * and a file that is already there costs neither. `resized()` calls this first
+ * as well, so the two paths cannot drift apart.
+ *
+ * The width is read from the JPEG header rather than taken from the argument:
+ * `withoutEnlargement` means the file may be narrower than was asked for, and a
+ * caller echoing the request back as the answer would be lying quietly.
+ */
+export async function cachedResized(
+  size: ThumbSize,
+  itemId: string,
+  width: number,
+): Promise<ResizedImage | null> {
+  const cached = await readThumb(size, itemId, width);
+  if (!cached) return null;
+  const meta = await sharp(cached).metadata();
+  return { bytes: cached, width: meta.width ?? width };
+}
+
+export async function resized(size: ThumbSize, itemId: string, width: number): Promise<ResizedImage | null> {
+  const cached = await cachedResized(size, itemId, width);
+  if (cached) return cached;
+
+  const source = (await readThumb(size, itemId)) ?? (await fetchAndCache(size, itemId));
+  if (!source) return null;
+
+  /**
+   * The target is not wider than the source, so the source's own bytes *are* the
+   * answer: `withoutEnlargement` would give the same pixels at JPEG 82, i.e. a
+   * second, slightly worse copy. Answering with the source also makes `?w=4096`
+   * on an 800px rendition byte-identical to that rendition, which is a property a
+   * caller can check.
+   *
+   * Nothing is written to the variant store here, on purpose. The bytes are the
+   * source's, so caching them under the requested width would put an 800px file
+   * behind `.w960.bin`, `.w1280.bin`, `.w4096.bin` … one copy per rung at or
+   * above the source, and `variants.count` would claim six different pictures.
+   * Re-deriving the answer next time costs a source cache read plus a
+   * `metadata()` call, which is cheaper than any of those copies.
+   *
+   * Skipped when the picture carries an EXIF orientation: the shortcut would
+   * copy the file as stored, and the width reported here is the upright one.
+   */
+  const meta = await sharp(source).metadata();
+  const orientation = meta.orientation ?? 1;
+  if (meta.width !== undefined && orientation === 1 && meta.width <= width) {
+    return { bytes: source, width: meta.width };
+  }
+
+  // `resolveWithObject` rather than a second metadata() call: the encoder
+  // already knows the width it produced.
+  const { data, info } = await sharp(source)
+    .rotate()
+    // Flattened onto white because the variant is a JPEG and JPEG has no alpha:
+    // without this a transparent PNG screenshot comes out on black, which looks
+    // like a broken photograph rather than a converted one. No-op when there is
+    // no alpha channel.
+    .flatten({ background: "#ffffff" })
+    .resize({ width, withoutEnlargement: true })
+    .jpeg({ quality: 82, chromaSubsampling: "4:2:0" })
+    .toBuffer({ resolveWithObject: true });
+  await writeThumb(size, itemId, data, width);
+  return { bytes: data, width: info.width };
 }
 
 /**

@@ -96,6 +96,14 @@ async function localStatus(): Promise<{ status: SyncStatus; local: ArchiveIndexF
       storage: {
         metadataBytes: await metadataBytes(),
         thumbnails: await cacheStats(["medium", "large"]),
+        // Renditions and the `?w=` copies made from them are reported apart:
+        // folding the copies in made the "originals" figure grow with every new
+        // width requested, so the same photographs read as more photographs.
+        //
+        // Data layer only for now — nothing in `app/` reads `storage.` yet, so
+        // there is no Settings row to correct. Whoever draws that row must add
+        // `variants.bytes` to any "disk used" total, or the figure will
+        // under-report once widths are being requested.
         originals: await cacheStats(["full"]),
       },
     },

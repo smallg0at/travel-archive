@@ -8,7 +8,19 @@ import { GraphError, fetchItemDownloadUrl } from "../../graph.js";
 import { SCREEN_CAPTIONS_FILE } from "../../screenCaptions.js";
 import { readThumb } from "../../thumbStore.js";
 import { decodeSegment, json, sendJsonText, type Route } from "../http.js";
-import { fetchAndCache, imageType, knownUnavailable, ThumbUnavailable, type ThumbSize } from "../media.js";
+import {
+  cachedResized,
+  fetchAndCache,
+  imageType,
+  knownUnavailable,
+  MAX_WIDTH,
+  MIN_WIDTH,
+  parseWidth,
+  resized,
+  ThumbUnavailable,
+  WIDTH_LADDER,
+  type ThumbSize,
+} from "../media.js";
 import { mirrorOrFetch, archiveStatus } from "../mirror.js";
 import type { RouteContext } from "./context.js";
 
@@ -142,6 +154,12 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
    * be marked immutable — the CDN links it replaces were different every time,
    * so ordinary HTTP caching could never help. A cached image therefore costs
    * neither a Graph call nor a request to this server.
+   *
+   * `?w=1920` asks for that size instead of the rendition's own: the `large`
+   * rendition is 800px and an original is 4–6MB, and neither is what a caller
+   * laying a photo into a 1080p timeline wants. The resized copy is cached
+   * beside the size it came from, so the second request for it is a disk read.
+   * A width beyond the source's own is not enlarged.
    */
   [
     /^\/thumb\/(medium|large|full)\/(.+)$/,
@@ -149,7 +167,36 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
     async (req, res, [size, encodedId]) => {
       const itemId = decodeSegment(encodedId);
       if (!itemId) return json(res, 404, { error: "No such photo" });
-      const sendImage = (bytes: Buffer) => {
+
+      /**
+       * A bad `?w=` is refused, not ignored.
+       *
+       * Ignoring it would answer `?w=abc` with the full-size original, and a
+       * caller has no way to tell that from success — it asked for a smaller
+       * picture and got bytes. Naming the range and the ladder in the 400 also
+       * saves the next caller from guessing what is accepted.
+       */
+      const want = parseWidth(new URL(req.url ?? "/", "http://localhost").searchParams.get("w"));
+      if (want.kind === "invalid") {
+        return json(res, 400, {
+          error: want.reason,
+          accepted: `${MIN_WIDTH}..${MAX_WIDTH}, rounded up to the nearest of ${WIDTH_LADDER.join(", ")}`,
+        });
+      }
+      const requestedWidth = want.kind === "width" ? want.width : null;
+
+      const sendImage = (bytes: Buffer, actualWidth?: number) => {
+        if (actualWidth !== undefined) {
+          // What the file actually is, which is not always what was asked for:
+          // nothing is enlarged, so a 1920 request on an 800px source answers
+          // 800. A caller that asked for a width and got one is entitled to know
+          // it was honoured; a caller that asked and silently got less would
+          // only find out by decoding the image.
+          res.setHeader("X-Image-Width", String(actualWidth));
+          // The app reads this in a browser, where a custom header is invisible
+          // to `fetch()` unless it is named here.
+          res.setHeader("Access-Control-Expose-Headers", "X-Image-Width");
+        }
         res.writeHead(200, {
           "Content-Type": imageType(bytes),
           "Content-Length": bytes.length,
@@ -168,8 +215,19 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
         res.end(bytes);
       };
 
-      const cached = await readThumb(size as ThumbSize, itemId);
-      if (cached) return sendImage(cached);
+      // A hit on disk is answered before the limiter, variant or not: the
+      // limiter guards Graph and the CPU, and a file already there costs
+      // neither. Looping the variant through `resized()` here instead (as this
+      // did at first) charged a token for a request that never left the machine
+      // — invisible on loopback, which is not limited, and a spurious 429 on a
+      // phone.
+      if (requestedWidth === null) {
+        const cached = await readThumb(size as ThumbSize, itemId);
+        if (cached) return sendImage(cached);
+      } else {
+        const hit = await cachedResized(size as ThumbSize, itemId, requestedWidth);
+        if (hit) return sendImage(hit.bytes, hit.width);
+      }
 
       // Only a miss costs a Graph request and a disk write. Loopback is the
       // owner's own machine and is not limited.
@@ -180,6 +238,11 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
 
       let bytes: Buffer | null;
       try {
+        if (requestedWidth !== null) {
+          const made = await resized(size as ThumbSize, itemId, requestedWidth);
+          if (!made) return json(res, 404, { error: "No image for that item, or not signed in" });
+          return sendImage(made.bytes, made.width);
+        }
         bytes = await fetchAndCache(size as ThumbSize, itemId);
       } catch (err) {
         // "That item does not exist" is the archive's answer, not the server

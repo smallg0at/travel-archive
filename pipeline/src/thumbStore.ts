@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { CacheSize } from "@travel-archive/shared";
 import { dataDir } from "./paths.js";
 
 /**
@@ -78,14 +79,23 @@ function thumbDir(size: ThumbSize): string {
  * OneDrive item ids contain characters that are legal in a filename on one
  * platform and not another (`!` most obviously), and they are long. Hashing
  * gives a fixed, portable name; nothing needs to map back from it.
+ *
+ * A `width` names a *resized* variant of the same item — the `?w=` on the thumb
+ * route. It is part of the hash rather than a separate directory so a variant
+ * is evicted by the same budget as the size it was made from: a 1920px copy of
+ * an original is a copy of that original, not a new class of file. The width is
+ * also carried in the filename (`.w1920.bin`), which nothing parses — a hash
+ * alone tells whoever is staring at `data/thumbs/full` precisely nothing, and
+ * "delete every 1920 variant" should not require a script.
  */
-function fileFor(size: ThumbSize, itemId: string): string {
-  const hash = createHash("sha256").update(itemId).digest("hex");
-  return join(thumbDir(size), `${hash}.bin`);
+function fileFor(size: ThumbSize, itemId: string, width?: number): string {
+  const key = width === undefined ? itemId : `${itemId}@${width}`;
+  const hash = createHash("sha256").update(key).digest("hex");
+  return join(thumbDir(size), width === undefined ? `${hash}.bin` : `${hash}.w${width}.bin`);
 }
 
-export async function readThumb(size: ThumbSize, itemId: string): Promise<Buffer | null> {
-  const path = fileFor(size, itemId);
+export async function readThumb(size: ThumbSize, itemId: string, width?: number): Promise<Buffer | null> {
+  const path = fileFor(size, itemId, width);
   try {
     const buf = await readFile(path);
     // Touch for LRU. Fire and forget: a lost timestamp costs eviction accuracy,
@@ -98,9 +108,9 @@ export async function readThumb(size: ThumbSize, itemId: string): Promise<Buffer
   }
 }
 
-export async function writeThumb(size: ThumbSize, itemId: string, bytes: Buffer): Promise<void> {
+export async function writeThumb(size: ThumbSize, itemId: string, bytes: Buffer, width?: number): Promise<void> {
   await mkdir(thumbDir(size), { recursive: true });
-  await writeFile(fileFor(size, itemId), bytes);
+  await writeFile(fileFor(size, itemId, width), bytes);
   if (++writesSinceCheck >= WRITES_BETWEEN_EVICTION_CHECKS) {
     writesSinceCheck = 0;
     void (async () => evictIfNeeded(await protectedProvider?.()))().catch(() => {});
@@ -108,9 +118,9 @@ export async function writeThumb(size: ThumbSize, itemId: string, bytes: Buffer)
 }
 
 /** Byte size of a cached thumbnail, or null when it is not cached. */
-export async function thumbSize(size: ThumbSize, itemId: string): Promise<number | null> {
+export async function thumbSize(size: ThumbSize, itemId: string, width?: number): Promise<number | null> {
   try {
-    return (await stat(fileFor(size, itemId))).size;
+    return (await stat(fileFor(size, itemId, width))).size;
   } catch {
     return null;
   }
@@ -120,7 +130,18 @@ interface Entry {
   path: string;
   bytes: number;
   used: number;
+  /**
+   * True for a `?w=` copy — `sha256(itemId@width).w1920.bin`.
+   *
+   * Typed as a field rather than re-derived by each caller because the name is
+   * the only place the fact is recorded, and a caller that forgets to look
+   * makes Settings count working copies as downloaded originals.
+   */
+  variant: boolean;
 }
+
+/** `… .w1920.bin`; anything else in the directory is a rendition. */
+const VARIANT_NAME = /\.w\d+\.bin$/;
 
 async function entries(sizes: ThumbSize[] = SIZES): Promise<Entry[]> {
   const all: Entry[] = [];
@@ -139,7 +160,7 @@ async function entries(sizes: ThumbSize[] = SIZES): Promise<Entry[]> {
         const path = join(thumbDir(size), name);
         try {
           const s = await stat(path);
-          return { path, bytes: s.size, used: s.mtimeMs };
+          return { path, bytes: s.size, used: s.mtimeMs, variant: VARIANT_NAME.test(name) };
         } catch {
           // Raced with an eviction; it is gone either way.
           return null;
@@ -196,7 +217,7 @@ async function evictGroup(sizes: ThumbSize[], cap: number, protectedFiles?: Set<
  * is polled, and a figure shown in Settings does not need to be to the byte.
  */
 const STATS_TTL_MS = 30_000;
-const statsCache = new Map<string, { at: number; value: { count: number; bytes: number } }>();
+const statsCache = new Map<string, { at: number; value: CacheSize }>();
 
 /**
  * Drops the memoised figures.
@@ -210,20 +231,39 @@ export function invalidateCacheStats(): void {
   statsCache.clear();
 }
 
-export async function cacheStats(
-  sizes: ThumbSize[] = SIZES,
-): Promise<{ count: number; bytes: number }> {
+/**
+ * What the cache holds, with `?w=` copies counted apart from the renditions.
+ *
+ * `count`/`bytes` answer "how many photos are on this device, and how big are
+ * they"; a variant is not another photo, it is a working copy made from one, so
+ * folding it in made the figure in Settings climb every time somebody asked for
+ * a 1920 on a new picture — the same pictures reported as more pictures.
+ *
+ * Both numbers are still reported. The disk cost is real and the eviction budget
+ * counts variants too (see `evictGroup`); only the "how much is downloaded"
+ * claim was wrong.
+ */
+export async function cacheStats(sizes: ThumbSize[] = SIZES): Promise<CacheSize> {
   const key = sizes.join(",");
   const hit = statsCache.get(key);
   if (hit && Date.now() - hit.at < STATS_TTL_MS) return hit.value;
 
   const all = await entries(sizes);
-  const value = { count: all.length, bytes: all.reduce((n, e) => n + e.bytes, 0) };
+  const plain = all.filter((e) => !e.variant);
+  const variants = all.filter((e) => e.variant);
+  const value: CacheSize = {
+    count: plain.length,
+    bytes: plain.reduce((n, e) => n + e.bytes, 0),
+    variants: {
+      count: variants.length,
+      bytes: variants.reduce((n, e) => n + e.bytes, 0),
+    },
+  };
   statsCache.set(key, { at: Date.now(), value });
   return value;
 }
 
 /** The on-disk path for an item, so callers can mark it protected from eviction. */
-export function pathFor(size: ThumbSize, itemId: string): string {
-  return fileFor(size, itemId);
+export function pathFor(size: ThumbSize, itemId: string, width?: number): string {
+  return fileFor(size, itemId, width);
 }

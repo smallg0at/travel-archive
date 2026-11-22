@@ -1004,6 +1004,13 @@ export type SyncState =
   | "never-synced"
   | "offline";
 
+/** What one cache bucket holds, split from the variants regenerated out of it. */
+export interface CacheSize {
+  count: number;
+  bytes: number;
+  variants: { count: number; bytes: number };
+}
+
 export interface SyncStatus {
   state: SyncState;
   /**
@@ -1029,8 +1036,14 @@ export interface SyncStatus {
   settings: { autoSyncOnLaunch: boolean; intervalMinutes: number };
   storage: {
     metadataBytes: number;
-    thumbnails: { count: number; bytes: number };
-    originals: { count: number; bytes: number };
+    /**
+     * `count`/`bytes` are the downloaded renditions themselves; `variants` are
+     * the re-sized copies made from them with `?w=`. Kept apart because they
+     * are different promises: a rendition is a copy of the photo, a variant is
+     * a working file that can be regenerated from it.
+     */
+    thumbnails: CacheSize;
+    originals: CacheSize;
   };
 }
 
