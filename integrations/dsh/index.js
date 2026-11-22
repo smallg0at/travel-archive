@@ -1284,7 +1284,7 @@ const TOOLS = [
         month: { type: 'string', description: 'Limit to one month, YYYY-MM.' },
         from: { type: 'string', description: 'Earliest date, YYYY-MM-DD (inclusive).' },
         to: { type: 'string', description: 'Latest date, YYYY-MM-DD (inclusive).' },
-        lang: { type: 'string', description: 'Read in this translation language, e.g. "zh-Hans". Omit for the originals.' },
+        lang: { type: 'string', description: 'Read in this translation language, e.g. "zh-Hans". Pass it whenever the user writes in a language other than English — omitted, the captions come back in English and you end up translating by hand. Omit only for English.' },
         limit: { type: 'number', description: 'Rows to return: 1-30, or 1-40 with brief. Default 8, or 30 with brief.' },
         offset: { type: 'number', description: 'Skip this many hits; the answer says how many remain. Use with sort=oldest to walk a day in one direction.' },
         sort: {
@@ -1317,7 +1317,7 @@ const TOOLS = [
           description:
             'YYYY-MM-DD; prints that one day with every stop, and picks the section by itself. Use it instead of date= when the answer is about a single day.',
         },
-        lang: { type: 'string', description: 'Read in this translation language, e.g. "zh-Hans".' },
+        lang: { type: 'string', description: 'Read in this translation language, e.g. "zh-Hans". Pass it whenever the user writes in a language other than English — omitted, the text comes back in English and you end up translating by hand.' },
         days: { type: 'number', description: 'Days to print, 1-40. Default 40.' },
         offset: {
           type: 'number',
@@ -1341,7 +1341,7 @@ const TOOLS = [
         },
         month: { type: 'string', description: 'YYYY-MM the photo is filed under; only needed when the index cannot place the id.' },
         date: { type: 'string', description: 'YYYY-MM-DD of the photo, as an alternative to month.' },
-        lang: { type: 'string', description: 'Read in this translation language, e.g. "zh-Hans".' },
+        lang: { type: 'string', description: 'Read in this translation language, e.g. "zh-Hans". Pass it whenever the user writes in a language other than English — omitted, the text comes back in English and you end up translating by hand.' },
       },
       required: ['id'],
       additionalProperties: false,
