@@ -22,6 +22,7 @@ import {
   type ThumbSize,
 } from "../media.js";
 import { mirrorOrFetch, archiveStatus } from "../mirror.js";
+import { redactShardForGuest } from "../shardView.js";
 import type { RouteContext } from "./context.js";
 
 /** The routes, in the order they were written; the dispatcher keeps looking after a method mismatch. */
@@ -96,10 +97,13 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
   [
     /^\/archive\/shard\/(\d{4}-\d{2})$/,
     "GET",
-    async (_req, res, [month]) => {
+    async (req, res, [month]) => {
       const body = await mirrorOrFetch(`photos/${month}.json`);
       if (!body) return json(res, 404, { error: `No shard for ${month}, in the mirror or in OneDrive` });
-      sendJsonText(res, body);
+      // The owner reads the shard unchanged; a reader on the network gets the
+      // same photographs without the machine-written text about the withheld
+      // ones — see shardView.ts for which fields and why.
+      sendJsonText(res, ctx.access.isLocal(req) ? body : redactShardForGuest(body));
     },
   ],
   /**

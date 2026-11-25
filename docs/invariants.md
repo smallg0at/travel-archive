@@ -744,3 +744,29 @@ the write was dropped. When a derived artifact is not actually derived, store
 nothing — the re-derivation (a cache read plus a header parse) is cheaper than a
 copy under a name that lies.
 
+## A reader on the network is not the machine that runs the archive
+
+Three rules follow from that sentence, and each was a bug before 2026-11-25:
+
+- **Answers about the host are local only.** `GET /config` (the .env path, photo
+  and metadata folders, contact address, proxy) and every `GET /jobs*` (log lines
+  with absolute paths, the activity history) answer 403 to a signed-in LAN reader.
+  `/sync/status` stays readable because it describes the archive, not the machine.
+- **A POST that only reads is not a write.** `/thumb/sizes` and `/thumb/warm`
+  take an id list, so they are POSTs, but they change nothing: the first asks how
+  many bytes are on disk, the second fills the cache ahead of a scroll. They are
+  named in `server/readOnlyPost.ts` rather than excused inside the dispatcher.
+  A remote warm is capped at the page's own look-ahead (200 ids) and spends the
+  same per-address budget a cache miss does, so one guest cannot spend the owner's
+  Graph quota in a single request.
+- **A withheld photo's photograph may travel; the text about it may not.** The
+  owner's timeline shows their screenshots, and a shared password means "read the
+  archive", so a guest still sees the photo. Dropped for a non-local shard read:
+  `extractedText`, `sensitive.samples` and `oneDrivePath` — OCR output, the
+  masked excerpts a redaction pass matched, and this machine's folder layout.
+  Measured on 2026-11: 89 of 193 records changed and the response fell from
+  232,143 to 164,104 bytes, with ordinary photos byte-identical.
+
+The asymmetry that remains on purpose: `search.json` leaves withheld screenshots
+out, so a guest can find them by browsing a month but not by searching. That is
+the owner's timeline, not an oversight.

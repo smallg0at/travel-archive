@@ -11,7 +11,7 @@ import { beginWarm, clearCache, fetchAndCache, type ThumbSize } from "../media.j
 import type { RouteContext } from "./context.js";
 
 /** The routes, in the order they were written; the dispatcher keeps looking after a method mismatch. */
-export const syncRoutes = (_ctx: RouteContext): Route[] => [
+export const syncRoutes = (ctx: RouteContext): Route[] => [
   /**
    * `?cached=1` answers from disk with no Graph call, so Settings can paint
    * immediately; the page then asks again without it to get a checked answer.
@@ -115,7 +115,20 @@ export const syncRoutes = (_ctx: RouteContext): Route[] => [
     async (req, res) => {
       const body = await readJsonBody<{ size?: string; ids?: string[] }>(req);
       const size = (body.size === "medium" || body.size === "full" ? body.size : "large") as ThumbSize;
-      const ids = Array.isArray(body.ids) ? body.ids.slice(0, 20000) : [];
+      /**
+       * A remote reader may warm too, because that is what makes scrolling
+       * bearable over the network — but at the page's own look-ahead size (200)
+       * and through the same per-address budget a cache miss uses, not at the
+       * 20,000 the owner's own machine may ask for. Without both, one guest
+       * could spend the owner's Graph quota in a single request.
+       */
+      const remote = !ctx.access.isLocal(req);
+      const cap = remote ? 200 : 20000;
+      const ids = Array.isArray(body.ids) ? body.ids.slice(0, cap) : [];
+      if (remote && !ctx.thumbLimiter.take(req.socket.remoteAddress ?? "unknown")) {
+        res.setHeader("Retry-After", "1");
+        return json(res, 429, { error: "Too many thumbnails at once; slow down." });
+      }
       json(res, 202, await beginWarm(size, ids));
     },
   ],

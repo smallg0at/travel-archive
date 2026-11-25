@@ -72,8 +72,19 @@ export const systemRoutes = (ctx: RouteContext): Route[] => [
    * each one is set: a value that arrives here should be write-only, and a
    * readable-secrets endpoint on a server with no authentication of its own is
    * not worth the convenience.
+   *
+   * Local only. It names this machine's folders, its `.env` path and its proxy,
+   * which is a description of the host rather than of the archive. A remote
+   * reader has no use for it: the page hides the generation section anyway.
    */
-  [/^\/config$/, "GET", (_req, res) => json(res, 200, configStatus())],
+  [
+    /^\/config$/,
+    "GET",
+    (req, res) => {
+      if (!ctx.access.isLocal(req)) return json(res, 403, { error: "Local only" });
+      json(res, 200, configStatus());
+    },
+  ],
   [
     /^\/config$/,
     "POST",

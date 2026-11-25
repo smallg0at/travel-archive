@@ -15,6 +15,7 @@ import { appDistIndex, serveApp } from "./staticApp.js";
 import { initProxyDispatcher } from "./proxy.js";
 import { importLegacyPassphrase } from "./screenKeyStore.js";
 import { json, cors, readJsonBody, BadRequest, type Route } from "./server/http.js";
+import { isReadOnlyPost } from "./server/readOnlyPost.js";
 import type { RouteContext } from "./server/routes/context.js";
 import { systemRoutes } from "./server/routes/system.js";
 import { settingsRoutes } from "./server/routes/settings.js";
@@ -160,7 +161,7 @@ const server = createServer(async (req, res) => {
   if (!access.canRead(req)) {
     return json(res, 401, { error: "Sign in first", signIn: "/access" });
   }
-  if (req.method !== "GET" && !access.canWrite(req)) {
+  if (req.method !== "GET" && !isReadOnlyPost(req.method, path) && !access.canWrite(req)) {
     return json(res, 403, { error: "This archive is read-only from another machine." });
   }
 
