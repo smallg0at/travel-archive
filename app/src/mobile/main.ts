@@ -234,6 +234,26 @@ async function start(): Promise<void> {
       await signInRedirect();
       return;
     }
+    if (session === "unreachable") {
+      /**
+       * The prep screen is not a place to wait out a renewal iframe that may sit
+       * on its monitor window for a quarter of a minute. Paint from the kept
+       * copy, but keep listening: if the answer that arrives late is "sign in",
+       * that is still the first discovery of an expired session, and the launch
+       * redirects then rather than leaving the reader on a dead screen until a
+       * thumbnail times out.
+       */
+      void probe.then((late) => {
+        if (late === "ok") {
+          sessionStorage.removeItem(REAUTH_KEY);
+          return;
+        }
+        if (late === "sign-in" && autoReauthAllowed()) {
+          sessionStorage.setItem(REAUTH_KEY, String(Date.now()));
+          void signInRedirect();
+        }
+      });
+    }
   }
 
   const kept = useKept ? await keptIndex() : null;

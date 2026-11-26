@@ -223,39 +223,56 @@ export async function getAccessToken(): Promise<string> {
  */
 export type StartupSession = "ok" | "sign-in" | "unreachable";
 
+/** Startup cannot afford the runtime budget: three attempts at 15 s each is a
+ *  blank launch screen. Two attempts at four seconds cover an iframe round trip
+ *  and still leave the prep screen moving. */
+const STARTUP_ATTEMPT_MS = 4_500;
+
+/**
+ * Whether an acquisition failure means "this token is gone", as opposed to
+ * "the network or the token endpoint is having a moment".
+ *
+ * The phone taught this one: a dead refresh token in the WebView does not
+ * arrive as `InteractionRequiredAuthError`, it arrives as a bridge timeout
+ * (`code=timed_out subError=redirect_bridge_timeout`) after the hidden iframe
+ * gives up. Waiting for the textbook error therefore turned an expired session
+ * into "could not renew", and the reader got a banner instead of a sign-in.
+ */
+function looksLikeExpiry(err: unknown): boolean {
+  const e = err as { name?: string; errorCode?: string; subError?: string } | null;
+  if (e?.name === "InteractionRequiredAuthError") return true;
+  // Our own budget expiring is this file's timeout, not MSAL's: when both the
+  // cached attempt and the forced one hang, the refresh token is the suspect,
+  // and the interactive page is the only thing that can settle it.
+  if (e?.name === "TokenTimeout") return true;
+  const code = e?.errorCode ?? "";
+  if (code === "interaction_required" || code === "login_required" || code === "consent_required") return true;
+  if (code === "invalid_grant" || e?.subError === "invalid_grant") return true;
+  // Measured on the phone: the bridge gives up rather than reporting the grant.
+  if (code === "timed_out") return true;
+  return false;
+}
+
 export async function renewAtStartup(): Promise<StartupSession> {
   await ensureInitialized();
-  if (!msal().getAllAccounts()[0]) return "sign-in";
+  const account = msal().getAllAccounts()[0];
+  if (!account) return "sign-in";
+  // No point sending the reader to a sign-in page that cannot load.
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return "unreachable";
 
-  try {
-    await getAccessToken();
-    return "ok";
-  } catch (err) {
-    if ((err as Error).message !== "SIGN_IN_REQUIRED") {
-      // A renewal iframe that timed out, a throttled token endpoint, a flapping
-      // link: one more attempt costs a second and saves a banner.
-      try {
-        await getAccessToken();
-        return "ok";
-      } catch (again) {
-        return (again as Error).message === "SIGN_IN_REQUIRED" ? "sign-in" : "unreachable";
-      }
-    }
-    // Interaction is required — the refresh token itself is gone. One forced
-    // silent attempt can still work when the browser holds a live Microsoft
-    // session, and it costs nothing when it cannot.
+  let last: unknown = null;
+  for (const forceRefresh of [false, true]) {
     try {
-      const account = msal().getAllAccounts()[0];
       const result = await withTimeout(
-        msal().acquireTokenSilent({ scopes: SCOPES, account, forceRefresh: true }),
-        TOKEN_TIMEOUT_MS,
+        msal().acquireTokenSilent({ scopes: SCOPES, account, forceRefresh }),
+        STARTUP_ATTEMPT_MS,
       );
       if (result?.accessToken) return "ok";
-    } catch {
-      // Fall through: this launch needs the interactive page.
+    } catch (err) {
+      last = err;
     }
-    return "sign-in";
   }
+  return looksLikeExpiry(last) ? "sign-in" : "unreachable";
 }
 
 /**
