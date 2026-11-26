@@ -779,6 +779,7 @@ export const zhHans: Messages = {
   mobile: {
     tabs: { home: "首页", trips: "旅行", library: "图库", search: "搜索" },
     back: "返回",
+    preparing: "正在准备",
     signInTitle: "照片档案",
     signInLead: "使用存放档案的 OneDrive 所属 Microsoft 账户登录。照片仍留在 OneDrive 中，此应用只做读取。",
     sessionExpired: "Microsoft 登录已过期",

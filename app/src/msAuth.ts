@@ -212,6 +212,53 @@ export async function getAccessToken(): Promise<string> {
 }
 
 /**
+ * What a launch learns about the session before it paints.
+ *
+ * The phone's refresh token lasts a day, so the first launch after a break
+ * finds an account but no usable token. Reporting that as "your session
+ * expired" and waiting for a tap is a poor first screen: the app already knows
+ * the answer, and the sign-in it would ask for is the same one it can start
+ * itself. So a launch asks once, retries a transient failure once, and reports
+ * which of the three states it is in rather than throwing.
+ */
+export type StartupSession = "ok" | "sign-in" | "unreachable";
+
+export async function renewAtStartup(): Promise<StartupSession> {
+  await ensureInitialized();
+  if (!msal().getAllAccounts()[0]) return "sign-in";
+
+  try {
+    await getAccessToken();
+    return "ok";
+  } catch (err) {
+    if ((err as Error).message !== "SIGN_IN_REQUIRED") {
+      // A renewal iframe that timed out, a throttled token endpoint, a flapping
+      // link: one more attempt costs a second and saves a banner.
+      try {
+        await getAccessToken();
+        return "ok";
+      } catch (again) {
+        return (again as Error).message === "SIGN_IN_REQUIRED" ? "sign-in" : "unreachable";
+      }
+    }
+    // Interaction is required — the refresh token itself is gone. One forced
+    // silent attempt can still work when the browser holds a live Microsoft
+    // session, and it costs nothing when it cannot.
+    try {
+      const account = msal().getAllAccounts()[0];
+      const result = await withTimeout(
+        msal().acquireTokenSilent({ scopes: SCOPES, account, forceRefresh: true }),
+        TOKEN_TIMEOUT_MS,
+      );
+      if (result?.accessToken) return "ok";
+    } catch {
+      // Fall through: this launch needs the interactive page.
+    }
+    return "sign-in";
+  }
+}
+
+/**
  * Sign-in for the native app, where a popup can never work: Capacitor's
  * WebView has no second window to open, so `window.open` either fails or
  * replaces the app itself, and MSAL's popup handoff has nothing to hand back

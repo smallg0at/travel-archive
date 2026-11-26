@@ -1,5 +1,5 @@
 import { loadIndex, setIndexFallback, setSearchIndexSource, SignInRequiredError } from "../archiveData";
-import { completeRedirect, getActiveAccount, signIn, signInRedirect } from "../msAuth";
+import { completeRedirect, getActiveAccount, renewAtStartup, signIn, signInRedirect, type StartupSession } from "../msAuth";
 import { checkHealth } from "../backend";
 import { requireAccess } from "../gate";
 import { localServerSource, setThumbnailSource } from "../photoSource";
@@ -186,7 +186,56 @@ let started = false;
  */
 let useKept = true;
 
+/**
+ * A launch may send the reader to Microsoft once by itself when the refresh
+ * token has gone. The timestamp stops a failing sign-in from bouncing straight
+ * back into another redirect on every reload.
+ */
+const REAUTH_KEY = "mobile-auto-reauth-at";
+const REAUTH_COOLDOWN_MS = 10 * 60_000;
+/** A launch screen is not a place to wait out a wedged renewal. */
+const STARTUP_PROBE_MS = 2500;
+
+function autoReauthAllowed(): boolean {
+  const last = Number(sessionStorage.getItem(REAUTH_KEY) ?? 0);
+  return !Number.isFinite(last) || Date.now() - last > REAUTH_COOLDOWN_MS;
+}
+
 async function start(): Promise<void> {
+  // The prep screen sits between the splash and the first painted view. On the
+  // phone the splash would otherwise cover the WebView until the archive is
+  // ready, which hid the one moment that can tell the reader "getting ready"
+  // instead of showing a stale screen or a bare splash.
+  if (isNative) {
+    const preparing = el<HTMLElement>(`<div class="m-center"></div>`);
+    const note = document.createElement("p");
+    note.className = "m-note";
+    note.textContent = ui.mobile.preparing;
+    preparing.append(spinner(), note);
+    screens.replaceChildren(preparing);
+    void hideSplash();
+  }
+
+  /**
+   * Ask about the session before the first screen, because the first screen is
+   * what used to carry the bad news. A day-old refresh token cannot be renewed
+   * silently; a launch that finds out only when a shard fails shows "session
+   * expired" beside a screen that was otherwise fine. One redirect, once, is
+   * the same sign-in the banner would ask for — without the dead first screen.
+   */
+  let session: StartupSession = "ok";
+  if (isNative) {
+    const probe = renewAtStartup().catch((): StartupSession => "unreachable");
+    const budget = new Promise<StartupSession>((resolve) => setTimeout(() => resolve("unreachable"), STARTUP_PROBE_MS));
+    session = await Promise.race([probe, budget]);
+    if (session === "ok") sessionStorage.removeItem(REAUTH_KEY);
+    if (session === "sign-in" && autoReauthAllowed()) {
+      sessionStorage.setItem(REAUTH_KEY, String(Date.now()));
+      await signInRedirect();
+      return;
+    }
+  }
+
   const kept = useKept ? await keptIndex() : null;
   if (kept) {
     // Open on the kept copy — see cache.ts. The translations are read from
@@ -201,10 +250,14 @@ async function start(): Promise<void> {
     void revalidate(kept.etag);
     // The kept copy opens without asking Microsoft anything, so a lost sign-in
     // would otherwise show only as pictures that never arrive and a map that
-    // says there are no places. Say so up front.
-    void getActiveAccount().then((account) => {
-      if (!account) showSessionBanner();
-    });
+    // says there are no places. The native start already asked; a browser still
+    // asks here, since it paints before any probe.
+    if (session === "sign-in") showSessionBanner();
+    else if (!isNative) {
+      void getActiveAccount().then((account) => {
+        if (!account) showSessionBanner();
+      });
+    }
   } else {
     // A cold start has nothing to paint from: the token, the index and the
     // eTag all have to cross the link first, and every one of them used to be

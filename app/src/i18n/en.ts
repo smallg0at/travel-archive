@@ -836,6 +836,7 @@ export const en = {
   mobile: {
     tabs: { home: "Home", trips: "Trips", library: "Library", search: "Search" },
     back: "Back",
+    preparing: "Getting ready",
     signInTitle: "Your photo archive",
     signInLead:
       "Sign in with the Microsoft account whose OneDrive holds your archive. Photos stay in OneDrive and are read-only here.",
