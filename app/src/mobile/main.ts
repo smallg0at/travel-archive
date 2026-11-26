@@ -7,7 +7,7 @@ import { restorePrefs } from "../prefs";
 import { readTheme, showTheme } from "../theme";
 import { el } from "../photoUi";
 import { ui } from "../i18n";
-import { startRouter, switchTab, type Route, type Tab } from "./router";
+import { startRouter, rerender, switchTab, type Route, type Tab } from "./router";
 import { renderHome } from "./home";
 import { renderTrip, renderTrips } from "./trips";
 import { renderDay } from "./day";
@@ -133,11 +133,28 @@ function signInScreen(): void {
 
 /** A bar across the top with one action. The page under it stays as it is. */
 function showBanner(text: string, action: string, onAction: () => void): void {
-  if (!banner.hidden) return;
+  if (!banner.hidden && banner.querySelector("button")) return;
   const button = Object.assign(el<HTMLButtonElement>(`<button type="button"></button>`), { textContent: action });
   button.addEventListener("click", onAction);
   banner.replaceChildren(Object.assign(document.createElement("span"), { textContent: text }), button);
   banner.hidden = false;
+}
+
+let toastTimer = 0;
+/**
+ * A line of news that needs no answer: the bar shows it and takes it away
+ * again. A bar already asking something (session, offline) is left alone; one
+ * showing another toast is replaced. The check reads the button, because that
+ * is what makes a banner a question.
+ */
+function showToast(text: string): void {
+  if (!banner.hidden && banner.querySelector("button")) return;
+  banner.replaceChildren(Object.assign(document.createElement("span"), { textContent: text }));
+  banner.hidden = false;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    if (!banner.querySelector("button")) banner.hidden = true;
+  }, 3000);
 }
 
 /**
@@ -174,7 +191,14 @@ async function revalidate(keptEtag: string | null): Promise<void> {
   const fresh = await loadIndex().catch(() => null);
   if (!fresh) return;
   await keepIndex(fresh, etag);
-  showBanner(ui.mobile.archiveUpdated, ui.mobile.refresh, () => location.reload());
+  // The index is the only thing that changed, and it is in place: counts,
+  // covers and month lists. Rebuild the page showing and keep the reader where
+  // they are; a reload here would throw away the scroll position and whatever
+  // was open. If the rebuild had nothing to work on (no route yet) this is the
+  // no-op the first paint can live with.
+  setArchive(fresh);
+  rerender();
+  showToast(ui.mobile.archiveUpdated);
 }
 
 let started = false;
