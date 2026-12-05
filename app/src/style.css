@@ -3103,6 +3103,7 @@ html.desktop-shell #nav-tools {
   gap: 12px;
   padding: 4px 0 2px;
 }
+.set-scan-field[hidden] { display: none; }
 .set-scan-field {
   display: flex;
   flex-direction: column;

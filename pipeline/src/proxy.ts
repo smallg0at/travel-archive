@@ -91,6 +91,44 @@ function isGraphHost(host: string): boolean {
   );
 }
 
+/**
+ * Which proxy URL an origin should use, or null for a direct connection.
+ *
+ * "system" means the detected proxy, full stop. There used to be a separate
+ * system-proxy switch that this also required, which made the option look live
+ * while every request still went direct — a proxy detected at
+ * 127.0.0.1:10808, AI set to "system", and Gemini timing out for ten seconds
+ * (2026-12-05). Choosing Direct is the way to opt out.
+ */
+export function chooseProxy(origin: string, settings: ProxySettings): string | null {
+  let hostname = "";
+  try {
+    hostname = new URL(origin).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+
+  // Never proxy local traffic
+  if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1") return null;
+
+  const { systemDetected, aiMode, aiUrl, graphMode, graphUrl } = settings;
+
+  if (isAiHost(hostname)) {
+    if (aiMode === "custom" && aiUrl) return aiUrl;
+    if (aiMode === "system" && systemDetected) return systemDetected;
+    return null;
+  }
+
+  if (isGraphHost(hostname)) {
+    if (graphMode === "custom" && graphUrl) return graphUrl;
+    if (graphMode === "system" && systemDetected) return systemDetected;
+    return null;
+  }
+
+  // Other hosts follow the detected system proxy when there is one.
+  return systemDetected;
+}
+
 class CategoryRoutingDispatcher extends Dispatcher {
   private settings: ProxySettings;
 
@@ -100,47 +138,10 @@ class CategoryRoutingDispatcher extends Dispatcher {
   }
 
   private pickAgent(origin: string): Dispatcher {
-    let hostname = "";
-    try {
-      hostname = new URL(origin).hostname.toLowerCase();
-    } catch {
-      return directAgent;
-    }
-
-    // Never proxy local traffic
-    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1") {
-      return directAgent;
-    }
-
-    const { systemEnabled, systemDetected, aiMode, aiUrl, graphMode, graphUrl } = this.settings;
-
-    if (isAiHost(hostname)) {
-      if (aiMode === "custom" && aiUrl) {
-        return getProxyAgent(aiUrl);
-      }
-      if (aiMode === "system" && systemEnabled && systemDetected) {
-        return getProxyAgent(systemDetected);
-      }
-      return directAgent;
-    }
-
-    if (isGraphHost(hostname)) {
-      if (graphMode === "custom" && graphUrl) {
-        return getProxyAgent(graphUrl);
-      }
-      if (graphMode === "system" && systemEnabled && systemDetected) {
-        return getProxyAgent(systemDetected);
-      }
-      return directAgent;
-    }
-
-    // Default for other hosts: follow system proxy if system proxy is enabled
-    if (systemEnabled && systemDetected) {
-      return getProxyAgent(systemDetected);
-    }
-
-    return directAgent;
+    const url = chooseProxy(origin, this.settings);
+    return url ? getProxyAgent(url) : directAgent;
   }
+
 
   dispatch(opts: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandlers): boolean {
     const origin = typeof opts.origin === "string" ? opts.origin : opts.origin?.toString() ?? "";

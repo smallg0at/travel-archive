@@ -554,14 +554,10 @@ function proxySection(): HTMLElement {
 
   const sysRow = el<HTMLDivElement>(`
     <div class="set-row">
-      <label class="set-check">
-        <input type="checkbox" name="proxy-system" />
-        <span>${ui.settings.proxySystem}</span>
-      </label>
+      <span>${ui.settings.proxySystem}</span>
       <span class="set-proxy-detected"></span>
     </div>
   `);
-  const sysCheck = sysRow.querySelector<HTMLInputElement>('input[name="proxy-system"]')!;
   const detectedLabel = sysRow.querySelector<HTMLSpanElement>(".set-proxy-detected")!;
   body.appendChild(sysRow);
 
@@ -618,7 +614,6 @@ function proxySection(): HTMLElement {
       save.disabled = true;
 
       const patch: Record<string, string> = {
-        PROXY_SYSTEM_ENABLED: sysCheck.checked ? "true" : "false",
         PROXY_AI_MODE: aiMode.value,
         PROXY_AI_URL: aiUrlInput.value.trim(),
         PROXY_GRAPH_MODE: graphMode.value,
@@ -647,7 +642,6 @@ function proxySection(): HTMLElement {
       return;
     }
     const p = config.proxy;
-    sysCheck.checked = p.systemEnabled;
     detectedLabel.textContent = p.systemDetected
       ? ui.settings.proxySystemDetected(p.systemDetected)
       : ui.settings.proxySystemNone;
@@ -660,7 +654,7 @@ function proxySection(): HTMLElement {
     graphUrlInput.value = p.graphUrl ?? "";
     graphUrlField.hidden = p.graphMode !== "custom";
 
-    if ((p.systemEnabled && p.systemDetected) || p.aiMode === "custom" || p.graphMode === "custom") {
+    if ((p.aiMode === "system" && p.systemDetected) || p.aiMode === "custom" || (p.graphMode === "system" && p.systemDetected) || p.graphMode === "custom") {
       state.textContent = ui.settings.ready;
       state.className = "set-sync-state tone-ok";
     } else {
