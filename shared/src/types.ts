@@ -794,6 +794,8 @@ export interface ConfigStatus {
   metadataFolder: string;
   geocodeContactEmail: string;
   geminiModel: string;
+  /** Effective parallel request limit for generation jobs (ANALYZE_CONCURRENCY). */
+  analyzeConcurrency: number;
   /**
    * Settings whose value comes from a real environment variable, which beats
    * `.env`. Saving one of these works now and is undone by the next restart.

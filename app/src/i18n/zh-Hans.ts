@@ -496,6 +496,13 @@ export const zhHans: Messages = {
     scanNow: "立即扫描",
 
     generation: "生成",
+    concurrency: "并行请求",
+    concurrencyLabel: "并行请求数",
+    concurrencyDecrease: "减少并行请求数",
+    concurrencyIncrease: "增加并行请求数",
+    concurrencyNote: "同时发送给模型的请求数。本机默认 2，云端默认 4。",
+    concurrencyHint: "调高可能更快。超出显存或服务商限额时，任务可能失败。修改保存后从下一个任务开始生效，当前任务不受影响。",
+    concurrencySaved: "已保存，下一个任务生效。",
     screens: "截图描述",
     provider: "AI 服务商",
     apiKey: "API 密钥",

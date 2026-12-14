@@ -515,6 +515,14 @@ export const en = {
     scanNow: "Scan now",
 
     generation: "Generation",
+    concurrency: "Parallel requests",
+    concurrencyLabel: "Parallel requests",
+    concurrencyDecrease: "Decrease parallel requests",
+    concurrencyIncrease: "Increase parallel requests",
+    concurrencyNote: "How many model requests run at once. Defaults to 2 on this machine and 4 in the cloud.",
+    concurrencyHint:
+      "Higher can be faster. Tasks may fail when VRAM or provider limits are exceeded. Saved changes apply from the next task and do not affect a running task.",
+    concurrencySaved: "Saved. Applies to the next task.",
     screens: "Screenshot descriptions",
     provider: "AI provider",
     apiKey: "API key",

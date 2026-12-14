@@ -373,7 +373,7 @@ export async function showSettings(): Promise<void> {
         writable
           ? // Notifications sit beside generation because they are the job
             // server's way of saying a job finished.
-            [generationSection(), screensSection(), notifySection()]
+            [concurrencySection(), generationSection(), screensSection(), notifySection()]
           : [],
     },
     { id: "access", label: ui.settings.groups.access, build: () => (writable ? [remoteSection(), proxySection()] : []) },
@@ -939,6 +939,93 @@ function localSourcesSection(initialSources: LocalSourceOption[]): HTMLElement {
  * returns it, so this shows "saved" rather than a value.
  */
 /** A titled container the provider rows are grouped into (by `scope`). */
+/** How many model requests may run at once; saved live as ANALYZE_CONCURRENCY. */
+function concurrencySection(): HTMLElement {
+  const s = section(ui.settings.concurrency);
+  const body = s.querySelector(".set-body")!;
+  const rowNode = el<HTMLDivElement>(`<div class="set-row set-concurrency-row"></div>`);
+  const copy = el<HTMLDivElement>(`<div class="set-concurrency-copy"></div>`);
+  const label = el<HTMLSpanElement>(`<span></span>`);
+  label.textContent = ui.settings.concurrencyLabel;
+  const note = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+  note.textContent = ui.settings.concurrencyNote;
+  copy.append(label, note);
+
+  const stepper = el<HTMLDivElement>(`<div class="set-stepper" role="group"></div>`);
+  stepper.setAttribute("aria-label", ui.settings.concurrencyLabel);
+  const minus = el<HTMLButtonElement>(`<button type="button" class="set-stepper-btn">−</button>`);
+  minus.setAttribute("aria-label", ui.settings.concurrencyDecrease);
+  const value = el<HTMLOutputElement>(`<output class="set-stepper-value" aria-live="polite">2</output>`);
+  const plus = el<HTMLButtonElement>(`<button type="button" class="set-stepper-btn">+</button>`);
+  plus.setAttribute("aria-label", ui.settings.concurrencyIncrease);
+  stepper.append(minus, value, plus);
+  rowNode.append(copy, stepper);
+  const cardNode = group(rowNode);
+  cardNode.classList.add("set-concurrency-card");
+  const hint = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+  hint.textContent = ui.settings.concurrencyHint;
+  const status = el<HTMLParagraphElement>(`<p class="set-progress set-concurrency-status" hidden></p>`);
+  body.append(cardNode, hint, status);
+
+  const MIN = 1;
+  const MAX = 16;
+  const valid = (value: unknown): value is number =>
+    typeof value === "number" && Number.isInteger(value) && value >= MIN && value <= MAX;
+  let current = 2;
+  let ready = false;
+  let saving = false;
+  const paint = () => {
+    value.textContent = String(current);
+    minus.disabled = !ready || saving || current <= MIN;
+    plus.disabled = !ready || saving || current >= MAX;
+  };
+  const save = async (next: number) => {
+    const target = Math.min(MAX, Math.max(MIN, next));
+    if (!ready || saving || target === current) return;
+    const previous = current;
+    current = target;
+    saving = true;
+    paint();
+    status.hidden = false;
+    status.className = "set-progress set-concurrency-status";
+    status.textContent = ui.common.saving;
+    try {
+      const updated = await saveConfig({ ANALYZE_CONCURRENCY: String(target) });
+      if (!valid(updated.analyzeConcurrency)) throw new Error(ui.settings.unavailable);
+      current = updated.analyzeConcurrency;
+      status.textContent = ui.settings.concurrencySaved;
+    } catch (error) {
+      current = previous;
+      status.textContent = (error as Error).message;
+      status.classList.add("tone-warn");
+    } finally {
+      saving = false;
+      paint();
+    }
+  };
+  minus.addEventListener("click", () => void save(current - 1));
+  plus.addEventListener("click", () => void save(current + 1));
+  paint();
+  void getConfig().then((config) => {
+    if (!config) {
+      status.hidden = false;
+      status.className = "set-progress set-concurrency-status tone-warn";
+      status.textContent = ui.settings.unavailable;
+      return;
+    }
+    if (!valid(config.analyzeConcurrency)) {
+      status.hidden = false;
+      status.className = "set-progress set-concurrency-status tone-warn";
+      status.textContent = ui.settings.unavailable;
+      return;
+    }
+    current = config.analyzeConcurrency;
+    ready = true;
+    paint();
+  });
+  return s;
+}
+
 function generationSection(): HTMLElement {
   const s = section(ui.settings.generation);
   const body = s.querySelector(".set-body")!;

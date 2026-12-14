@@ -68,6 +68,21 @@ let refreshAlbum: () => void = () => {};
 const refreshed = new Set<string>();
 /** The last `lastFinished` id the indicator saw; undefined until its first poll. */
 let seenFinished: string | null | undefined;
+/** Ticks the elapsed time on the running card while it stays open. */
+let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopElapsed(): void {
+  if (elapsedTimer) clearInterval(elapsedTimer);
+  elapsedTimer = null;
+}
+
+function clock(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
+}
 
 /** The album's reload, handed over once at startup like `setArchiveRefresh`. */
 export function setActivityRefresh(refresh: () => void): void {
@@ -89,6 +104,7 @@ export function claimRefresh(jobId: string): boolean {
 export function releaseActivity(): void {
   stopLive?.();
   stopLive = null;
+  stopElapsed();
   liveJobId = null;
   nowHost = null;
   warmHost = null;
@@ -104,22 +120,15 @@ function money(usd: number): string {
 }
 
 function section(title: string): { node: HTMLElement; body: HTMLElement } {
-  const node = el<HTMLElement>(`<section class="set-section"><h3></h3><div class="set-body"></div></section>`);
+  const node = el<HTMLElement>(`<section class="activity-section"><h3></h3><div class="activity-section-body"></div></section>`);
   node.querySelector("h3")!.textContent = title;
-  return { node, body: node.querySelector<HTMLElement>(".set-body")! };
+  return { node, body: node.querySelector<HTMLElement>(".activity-section-body")! };
 }
 
 function note(text: string): HTMLElement {
-  const p = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+  const p = el<HTMLParagraphElement>(`<p class="activity-note"></p>`);
   p.textContent = text;
   return p;
-}
-
-function row(label: string, value: string): HTMLElement {
-  const node = el<HTMLDivElement>(`<div class="set-row"><span></span><b></b></div>`);
-  node.querySelector("span")!.textContent = label;
-  node.querySelector("b")!.textContent = value;
-  return node;
 }
 
 /**
@@ -206,6 +215,7 @@ async function paintDeviceCode(host: HTMLElement): Promise<void> {
 function renderNow(host: HTMLElement, job: JobRecord | null): void {
   stopLive?.();
   stopLive = null;
+  stopElapsed();
   liveJobId = null;
   host.replaceChildren();
   if (!job || finished(job)) {
@@ -215,30 +225,51 @@ function renderNow(host: HTMLElement, job: JobRecord | null): void {
   liveJobId = job.id;
 
   const box = el<HTMLDivElement>(`
-    <div class="job-progress">
-      <div class="job-phase"></div>
+    <div class="job-progress activity-run-card">
+      <div class="activity-run-top">
+        <div class="activity-run-heading">
+          <span class="activity-run-title"></span>
+          <span class="activity-badge activity-run-badge"><span class="activity-dot" aria-hidden="true"></span><span class="activity-run-status"></span></span>
+        </div>
+        <span class="activity-run-elapsed"></span>
+      </div>
+      <div class="job-phase activity-run-detail"></div>
       <div class="job-bar"><div class="job-bar-fill"></div></div>
       <div class="job-signin" hidden></div>
-      <pre class="job-log"></pre>
-      <button type="button" class="job-cancel"></button>
+      <pre class="job-log activity-log"></pre>
+      <div class="activity-run-actions"></div>
     </div>
   `);
-  const cancel = box.querySelector<HTMLButtonElement>(".job-cancel")!;
+  box.querySelector(".activity-run-title")!.textContent = jobTitle(job);
+  const elapsed = box.querySelector<HTMLElement>(".activity-run-elapsed")!;
+  const startedAt = Date.parse(job.startedAt);
+  const tickElapsed = () => {
+    elapsed.textContent = clock(Number.isFinite(startedAt) ? Date.now() - startedAt : 0);
+  };
+  tickElapsed();
+
+  const actions = box.querySelector<HTMLElement>(".activity-run-actions")!;
   if (canWrite()) {
+    const cancel = el<HTMLButtonElement>(`<button type="button" class="job-cancel set-btn danger"></button>`);
     cancel.textContent = ui.common.cancel;
     cancel.addEventListener("click", () => {
       cancel.disabled = true;
       void cancelJob(job.id).finally(() => (cancel.disabled = false));
     });
+    actions.appendChild(cancel);
   } else {
     // Watching is a read; stopping is not. Removed rather than hidden so no
     // reader is offered a control that would answer 403.
-    cancel.remove();
+    actions.remove();
   }
 
   const paint = (j: JobRecord) => {
     const { phase, done, total } = j.progress;
-    box.querySelector(".job-phase")!.textContent = `${jobTitle(j)} · ${jobPhase(phase)}${total > 0 ? ` · ${num(done)}/${num(total)}` : ""}`;
+    box.querySelector(".job-phase")!.textContent = `${jobPhase(phase)}${total > 0 ? ` · ${num(done)}/${num(total)}` : ""}`;
+    const status = (ui.generate.jobStatus as Partial<Record<string, string>>)[j.status] ?? j.status;
+    const badge = box.querySelector<HTMLElement>(".activity-run-badge")!;
+    badge.className = `activity-badge activity-run-badge${j.status === "running" ? " is-accent" : ""}`;
+    badge.querySelector(".activity-run-status")!.textContent = status;
     box.querySelector<HTMLElement>(".job-bar-fill")!.style.width = `${total > 0 ? Math.round((done / total) * 100) : 0}%`;
     // While the job waits for a human, show the code that unsticks it — and
     // take it down again the moment the phase moves on.
@@ -258,12 +289,14 @@ function renderNow(host: HTMLElement, job: JobRecord | null): void {
   };
   paint(job);
   host.appendChild(box);
+  elapsedTimer = setInterval(tickElapsed, 1000);
 
   stopLive = watchJob(job.id, (update) => {
     paint(update);
     if (!finished(update)) return;
     stopLive?.();
     stopLive = null;
+    stopElapsed();
     liveJobId = null;
     // It moves to the top of the history, which is refreshed to show it.
     host.replaceChildren(idleNote());
@@ -294,7 +327,7 @@ function renderWarming(host: HTMLElement, warm: ThumbWarming | null | undefined)
   host.replaceChildren();
   if (!warm) return;
   const box = el<HTMLDivElement>(`
-    <div class="job-progress">
+    <div class="job-progress activity-run-card activity-warm-card">
       <div class="job-phase"></div>
       <div class="job-bar"><div class="job-bar-fill"></div></div>
     </div>
@@ -308,9 +341,9 @@ function renderWarming(host: HTMLElement, warm: ThumbWarming | null | undefined)
 
 /** The server submitting the rest one batch at a time, and the switch to stop it. */
 function autoSubmitBlock(auto: AutoSubmitStatus): HTMLElement {
-  const box = el<HTMLDivElement>(`<div></div>`);
+  const box = el<HTMLDivElement>(`<div class="activity-card activity-auto-card"></div>`);
   box.appendChild(note(ui.activity.autoSubmit(auto.waitingForBatch, fmtDateTime(new Date(auto.since), WHEN))));
-  const actions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
+  const actions = el<HTMLDivElement>(`<div class="activity-actions"></div>`);
   const stop = el<HTMLButtonElement>(`<button type="button" class="set-btn"></button>`);
   stop.textContent = ui.activity.stopAutoSubmit;
   stop.addEventListener("click", () => {
@@ -327,6 +360,14 @@ function autoSubmitBlock(auto: AutoSubmitStatus): HTMLElement {
   return box;
 }
 
+function batchTone(b: AnalyzeBatchStatus): string {
+  if (b.collectedAt) return "is-ok";
+  if (b.state === "failed") return "is-bad";
+  if (b.state === "running" || b.state === "succeeded") return "is-accent";
+  if (b.state === "pending") return "is-warn";
+  return "is-muted";
+}
+
 function renderBatches(host: HTMLElement, batches: AnalyzeBatchStatus[] | null, auto: AutoSubmitStatus | null): void {
   host.replaceChildren();
   if (auto) host.appendChild(autoSubmitBlock(auto));
@@ -334,13 +375,19 @@ function renderBatches(host: HTMLElement, batches: AnalyzeBatchStatus[] | null, 
     host.appendChild(note(ui.activity.noBatches));
     return;
   }
+  const card = el<HTMLDivElement>(`<div class="activity-card activity-batch-card"></div>`);
   for (const b of [...batches].reverse()) {
     const state = ui.generate.batchState[b.collectedAt ? "collected" : b.state];
     // One block per batch, its figures under its own heading. As loose rows
     // the line below a batch read as the heading of the next one.
-    const item = el<HTMLDivElement>(`<div class="act-batch"></div>`);
-    item.appendChild(row(`${fmtDateTime(new Date(b.createdAt), WHEN)} · ${ui.common.photos(b.photos)}`, state));
-    host.appendChild(item);
+    const item = el<HTMLDivElement>(`<div class="act-batch activity-batch"></div>`);
+    const head = el<HTMLDivElement>(`<div class="activity-batch-head"><span class="activity-batch-when"></span><span class="activity-badge"></span></div>`);
+    head.querySelector(".activity-batch-when")!.textContent =
+      `${fmtDateTime(new Date(b.createdAt), WHEN)} · ${ui.common.photos(b.photos)}`;
+    const badge = head.querySelector<HTMLElement>(".activity-badge")!;
+    badge.textContent = state;
+    badge.classList.add(batchTone(b));
+    item.appendChild(head);
     // `usage` and `costUsd` are absent from a server built before this page.
     const usage = b.usage ?? null;
     const detail = ui.activity.batchDetail(
@@ -350,7 +397,12 @@ function renderBatches(host: HTMLElement, batches: AnalyzeBatchStatus[] | null, 
       usage ? usage.outputTokens + usage.thoughtsTokens : null,
       b.costUsd != null ? money(b.costUsd) : null,
     );
-    if (detail) item.appendChild(note(detail));
+    if (detail) {
+      const detailNode = note(detail);
+      detailNode.classList.add("activity-batch-detail");
+      item.appendChild(detailNode);
+    }
+    card.appendChild(item);
   }
 
   const spent = batches.reduce((sum, b) => sum + (b.costUsd ?? 0), 0);
@@ -358,11 +410,11 @@ function renderBatches(host: HTMLElement, batches: AnalyzeBatchStatus[] | null, 
     .filter((b) => !b.collectedAt && !GIVEN_UP.has(b.state))
     .reduce((n, b) => n + b.photos, 0);
   const total = note(ui.activity.batchTotal(money(spent), waiting));
-  total.classList.add("act-total");
-  host.appendChild(total);
+  total.classList.add("act-total", "activity-batch-total");
+  card.appendChild(total);
 
   if (batches.some((b) => !b.collectedAt && b.state === "succeeded")) {
-    const actions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
+    const actions = el<HTMLDivElement>(`<div class="activity-actions activity-batch-actions"></div>`);
     const collect = el<HTMLButtonElement>(`<button type="button" class="set-btn primary"></button>`);
     collect.textContent = ui.generate.collectNow;
     collect.addEventListener("click", () => {
@@ -377,8 +429,9 @@ function renderBatches(host: HTMLElement, batches: AnalyzeBatchStatus[] | null, 
         });
     });
     actions.appendChild(collect);
-    host.appendChild(actions);
+    card.appendChild(actions);
   }
+  host.appendChild(card);
 }
 
 function renderHistory(host: HTMLElement, history: JobRecord[] | null): void {
@@ -388,22 +441,36 @@ function renderHistory(host: HTMLElement, history: JobRecord[] | null): void {
     host.appendChild(note(ui.activity.noHistory));
     return;
   }
+  const list = el<HTMLDivElement>(`<div class="activity-history-list"></div>`);
   for (const job of past) {
-    const item = el<HTMLDetailsElement>(`<details class="act-job"><summary><span></span><span></span></summary></details>`);
-    const [what, when] = item.querySelectorAll<HTMLSpanElement>("summary span");
+    const outcome = job.status === "failed" ? "is-failed" : job.status === "cancelled" ? "is-cancelled" : "is-done";
+    const item = el<HTMLDetailsElement>(`<details class="act-job activity-job ${outcome}"></details>`);
+    const summary = el<HTMLElement>(`<summary></summary>`);
+    const icon = el<HTMLSpanElement>(`<span class="activity-job-icon" aria-hidden="true"></span>`);
+    icon.textContent = job.status === "failed" ? "×" : outcome === "is-cancelled" ? "○" : "✓";
+    const what = el<HTMLSpanElement>(`<span class="activity-job-title"></span>`);
     what.textContent = jobTitle(job);
     what.classList.toggle("tone-bad", job.status === "failed");
+    const when = el<HTMLSpanElement>(`<span class="activity-job-when"></span>`);
     const took = job.finishedAt ? Date.parse(job.finishedAt) - Date.parse(job.startedAt) : null;
     when.textContent = `${fmtDateTime(new Date(job.startedAt), WHEN)}${took !== null ? ` · ${ui.activity.duration(took)}` : ""}`;
+    const chevron = el<HTMLSpanElement>(`<span class="activity-job-chevron" aria-hidden="true">›</span>`);
+    summary.append(icon, what, when, chevron);
+    item.appendChild(summary);
     const result = resultText(job);
-    if (result) item.appendChild(note(result));
+    if (result) {
+      const resultNode = note(result);
+      resultNode.classList.add("activity-job-result");
+      item.appendChild(resultNode);
+    }
     if (job.log.length) {
-      const log = el<HTMLPreElement>(`<pre class="job-log"></pre>`);
+      const log = el<HTMLPreElement>(`<pre class="job-log activity-history-log"></pre>`);
       log.textContent = job.log.join("\n");
       item.appendChild(log);
     }
-    host.appendChild(item);
+    list.appendChild(item);
   }
+  host.appendChild(list);
 }
 
 export async function showActivity(): Promise<void> {
@@ -422,16 +489,16 @@ export async function showActivity(): Promise<void> {
   // The reader may have gone elsewhere while those were in flight.
   if (location.hash !== "#activity") return;
 
-  const frag = document.createDocumentFragment();
-  frag.appendChild(el(`<div class="month-heading"><h1>${ui.nav.activity}</h1><span></span></div>`));
+  const page = el<HTMLDivElement>(`<div class="activity-page"></div>`);
+  page.appendChild(el(`<div class="month-heading"><h1>${ui.nav.activity}</h1><span></span></div>`));
   if (!health) {
-    frag.appendChild(note(ui.activity.noServer));
-    content.replaceChildren(frag);
+    page.appendChild(note(ui.activity.noServer));
+    content.replaceChildren(page);
     return;
   }
 
   const now = section(ui.activity.now);
-  const warm = el<HTMLDivElement>(`<div></div>`);
+  const warm = el<HTMLDivElement>(`<div class="activity-warm-host"></div>`);
   now.node.appendChild(warm);
   const batchSection = section(ui.activity.batches);
   const past = section(ui.activity.history);
@@ -444,12 +511,12 @@ export async function showActivity(): Promise<void> {
   // that existed but was never in the document, so `renderNow` painted into
   // it, the indicator's `nowHost?.isConnected` guard never fired, and the page
   // showed batches while a job ran.
-  frag.appendChild(now.node);
+  page.appendChild(now.node);
   // A reader may watch what is running — that is the point of this page for
   // them — while the queue and the history are the owner's, and so is the
   // cancel button (a cancel from here would be refused server-side anyway).
-  if (writable) frag.append(batchSection.node, past.node);
-  content.replaceChildren(frag);
+  if (writable) page.append(batchSection.node, past.node);
+  content.replaceChildren(page);
 
   nowHost = now.body;
   warmHost = warm;
@@ -468,7 +535,10 @@ export async function showActivity(): Promise<void> {
     void Promise.all([listBatches(), jobHistory(), autoSubmitStatus()]).then(([b, h, a]) => {
       if (!batchSection.node.isConnected) return;
       lastBatches = b ?? [];
-      if (liveJobId === null && nowHost) nowHost.replaceChildren(idleNote());
+      if (liveJobId === null && nowHost) {
+        stopElapsed();
+        nowHost.replaceChildren(idleNote());
+      }
       renderBatches(batchSection.body, b, a);
       renderHistory(past.body, h);
     });

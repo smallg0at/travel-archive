@@ -95,6 +95,14 @@ function defaultAnalyzeConcurrency(): number {
   return id === "ollama" || id === "lmstudio" || id === "unsloth" ? 2 : 4;
 }
 
+/** Explicit override, clamped to the same 1..16 range Settings enforces. */
+function analyzeConcurrencySetting(): number {
+  const raw = fromEnv("ANALYZE_CONCURRENCY");
+  const parsed = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
+  if (!Number.isFinite(parsed)) return defaultAnalyzeConcurrency();
+  return Math.min(16, Math.max(1, Math.floor(parsed)));
+}
+
 function required(name: string, fallback?: string): string {
   const value = fromEnv(name) ?? fallback;
   if (!value) {
@@ -150,7 +158,7 @@ function readEnv() {
      * ANALYZE_CONCURRENCY overrides it outright, and the backoff in graph.ts is
      * what makes a higher cloud value safe to try.
      */
-    analyzeConcurrency: Math.max(1, Number(fromEnv("ANALYZE_CONCURRENCY") ?? defaultAnalyzeConcurrency())),
+    analyzeConcurrency: analyzeConcurrencySetting(),
 
     // Which providers/*.ts implementation of AiProvider to use. Any id from
     // providers/index.ts's PRESETS; a new OpenAI-compatible service is a table

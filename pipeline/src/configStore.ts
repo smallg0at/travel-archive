@@ -37,6 +37,7 @@ import { PRESETS } from "./providers/index.js";
  */
 const WRITABLE = [
   "AI_PROVIDER",
+  "ANALYZE_CONCURRENCY",
   "GEMINI_API_KEY",
   "GEMINI_MODEL",
   "DEEPSEEK_API_KEY",
@@ -167,6 +168,7 @@ export function configStatus(): ConfigStatus {
     metadataFolder: env.metadataFolder,
     geocodeContactEmail: env.geocodeContactEmail,
     geminiModel: env.geminiModel,
+    analyzeConcurrency: env.analyzeConcurrency,
     shadowed: WRITABLE.filter(shadowedByEnvironment),
     proxy: getProxySettings(),
     // Read live, not from `env`: `saveConfig` writes process.env and reloads,
@@ -247,6 +249,12 @@ export async function saveConfig(patch: ConfigPatch): Promise<ConfigStatus> {
     }
     if ((FLAGS as readonly string[]).includes(key) && value !== null && value !== "0" && value !== "1") {
       throw new Error(`${value} is not a switch value; use 1 (on) or 0 (off)`);
+    }
+    if (key === "ANALYZE_CONCURRENCY" && value !== null) {
+      const n = Number(value);
+      if (!/^\d+$/.test(value) || !Number.isInteger(n) || n < 1 || n > 16) {
+        throw new Error("Parallel requests must be a whole number from 1 to 16");
+      }
     }
   }
 
