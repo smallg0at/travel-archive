@@ -251,4 +251,61 @@ describe("local analyze", () => {
     expect(new Set(photos.map((photo) => photo.caption)).size).toBe(4);
     expect((await loadLocalIndex(source.sourceId)).months[0].analyzedCount).toBe(4);
   });
+
+  it("sends several local photos in one captionPhotos request when the provider batches", async () => {
+    const home = await tempDir("local-analyze-batch-home-");
+    const volume = await tempDir("local-analyze-batch-volume-");
+    process.env.ARCHIVE_HOME = home;
+    const sourceDir = join(volume, "photos");
+    await mkdir(sourceDir);
+    for (let i = 0; i < 4; i++) {
+      await writeFile(
+        join(sourceDir, `IMG_20250412_1430${i}0.jpg`),
+        await sharp({
+          create: { width: 8, height: 6, channels: 3, background: { r: 30 + i * 50, g: 80, b: 160 } },
+        }).jpeg().toBuffer(),
+      );
+    }
+    const source = await registerSource({ volumeRoot: volume, relativeDir: "photos", label: "Batch fixture" });
+    await runLocalScan({ sourceId: source.sourceId, label: source.label, rootPath: sourceDir }, () => {});
+    await expect(planLocalAnalyze({ sourceId: source.sourceId })).resolves.toMatchObject({ total: 4 });
+
+    const batchSizes: number[] = [];
+    let batchCalls = 0;
+    let singleCalls = 0;
+    const provider: Pick<AiProvider, "captionPhoto"> & { captionPhotos: NonNullable<AiProvider["captionPhotos"]>; batchSize: number } = {
+      async captionPhoto() {
+        singleCalls++;
+        throw new Error("single path must not run when captionPhotos is available");
+      },
+      async captionPhotos(inputs) {
+        const n = ++batchCalls;
+        batchSizes.push(inputs.length);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return inputs.map((_, i) => ({
+          contentType: "scene" as const,
+          caption: `Batch ${n}-${i}`,
+          tags: ["batch"],
+          extractedText: null,
+          notable: false,
+        }));
+      },
+      batchSize: 2,
+    };
+    const result = await runLocalAnalyze(
+      { sourceId: source.sourceId },
+      () => {},
+      undefined,
+      { provider, assertGazetteerReady: async () => {}, concurrency: 2 },
+    );
+
+    expect(singleCalls).toBe(0);
+    expect(batchSizes.sort()).toEqual([2, 2]);
+    expect(result.analyzed).toBe(4);
+    const shard = await loadLocalShard(source.sourceId, "2025-04");
+    const photos = Object.values(shard.photos);
+    expect(photos).toHaveLength(4);
+    expect(photos.every((photo) => photo.analyzedAt && /^Batch [12]-\d$/.test(photo.caption ?? ""))).toBe(true);
+    expect(new Set(photos.map((photo) => photo.caption)).size).toBe(4);
+  });
 });

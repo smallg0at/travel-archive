@@ -23,7 +23,7 @@ import {
   type ProgressFn,
 } from "./analyze.js";
 import { getProvider } from "../providers/index.js";
-import type { AiProvider, CaptionPhotoInput } from "../providers/types.js";
+import type { AiProvider, CaptionPhotoInput, CaptionResult } from "../providers/types.js";
 
 export interface LocalAnalyzeOptions {
   sourceId: string;
@@ -44,7 +44,7 @@ export interface LocalAnalyzeResult extends Record<string, number> {
 
 export interface LocalAnalyzeDependencies {
   /** Test seam. Production calls use the configured provider only when the job runs. */
-  provider?: Pick<AiProvider, "captionPhoto">;
+  provider?: Pick<AiProvider, "captionPhoto"> & Partial<Pick<AiProvider, "captionPhotos" | "batchSize">>;
   assertGazetteerReady?: () => Promise<void>;
   /** Test seam; defaults to env.analyzeConcurrency (2 for local providers). */
   concurrency?: number;
@@ -196,13 +196,17 @@ export async function runLocalAnalyze(
   const provider = deps.provider ?? getProvider();
   const sources = contextSources(index);
   const concurrency = Math.max(1, Math.floor(deps.concurrency ?? env.analyzeConcurrency));
+  const batchSize = provider.captionPhotos ? Math.max(1, Math.floor(provider.batchSize ?? 1)) : 1;
   let anyChanged = false;
   let sourceOffline = false;
   onProgress({
     phase: "analyzing",
     done: 0,
     total,
-    message: `Analyzing ${total} local photo(s), ${concurrency} at a time; rendered image data goes to the configured AI provider.`,
+    message:
+      `Analyzing ${total} local photo(s), ${concurrency} request(s) at a time` +
+      (batchSize > 1 ? `, up to ${batchSize} photos per request` : "") +
+      `; rendered image data goes to the configured AI provider.`,
   });
 
   for (const { month, targets } of plan) {
@@ -226,70 +230,16 @@ export async function runLocalAnalyze(
       return run;
     };
 
-    await pooled(targets, concurrency, async (target) => {
-      if (signal?.aborted || sourceOffline) return;
-      const current = shard.photos[target.id];
-      if (!current) return;
-
-      let prepared: LocalImage;
-      try {
-        prepared = await prepareImage(current);
-      } catch (error) {
-        result.failed++;
-        onProgress({ message: `failed ${current.fileName}: ${(error as Error).message}` });
-        return;
-      }
-
-      if (prepared.kind === "offline") {
-        onProgress({ message: `source offline: ${prepared.label}; connect it and retry.` });
-        result.failed++;
-        sourceOffline = true;
-        return;
-      }
-      if (prepared.kind === "missing") {
+    type Prepared = { current: PhotoRecord; bytes: Buffer; context: CaptionPhotoInput["context"] };
+    const acceptCaption = async (entry: Prepared, caption: CaptionResult | undefined) => {
+      if (!caption) {
         result.skipped++;
-        if (prepared.needsFfmpeg) {
-          result.needsFfmpeg++;
-          onProgress({ message: `no poster (ffmpeg not found): ${current.fileName}` });
-        } else {
-          onProgress({ message: `no local preview: ${current.fileName}` });
-        }
+        onProgress({ message: `no caption returned: ${entry.current.fileName}` });
         return;
       }
-      if (prepared.kind === "changed") {
-        await withShard(async () => {
-          const latest = shard.photos[current.id];
-          if (!latest) return;
-          shard.photos[current.id] = clearStaleDescription(latest, prepared.fingerprint);
-          assignLocalDuplicates(Object.values(shard.photos));
-          await invalidateThumbs(current.id);
-          await saveLocalShard(opts.sourceId, shard);
-          monthChanged = true;
-          anyChanged = true;
-        });
-        result.stale++;
-        result.skipped++;
-        onProgress({ message: `file changed since scan: ${current.fileName}; rescan before analyzing it.` });
-        return;
-      }
-      if (signal?.aborted || sourceOffline) return;
-
-      let caption: Awaited<ReturnType<typeof provider.captionPhoto>>;
-      try {
-        caption = await provider.captionPhoto({
-          imageBase64: prepared.bytes.toString("base64"),
-          mediaType: "image/jpeg",
-          context: captionContextFor(shard.photos[current.id] ?? current, sources),
-        } satisfies CaptionPhotoInput);
-      } catch (error) {
-        result.failed++;
-        onProgress({ message: `failed ${current.fileName}: ${(error as Error).message}` });
-        return;
-      }
-
       let applied = false;
       await withShard(async () => {
-        const latest = shard.photos[current.id];
+        const latest = shard.photos[entry.current.id];
         if (!latest) return;
         const updated: PhotoRecord = {
           ...latest,
@@ -300,7 +250,7 @@ export async function runLocalAnalyze(
           extractedText: caption.extractedText,
           notable: caption.notable,
         };
-        shard.photos[current.id] = updated;
+        shard.photos[entry.current.id] = updated;
         result.inherited += inheritToDuplicates(shard, updated);
         await saveLocalShard(opts.sourceId, shard);
         monthChanged = true;
@@ -311,6 +261,106 @@ export async function runLocalAnalyze(
         result.analyzed++;
         onProgress({ phase: "analyzing", done: result.analyzed, total });
       }
+    };
+
+    // One request's worth of records from the same month: several images go
+    // together when the provider supports captionPhotos, just like the shared
+    // OneDrive analyze path. Chunks run through the concurrency pool.
+    const chunks: PhotoRecord[][] = [];
+    for (let i = 0; i < targets.length; i += batchSize) chunks.push(targets.slice(i, i + batchSize));
+
+    await pooled(chunks, concurrency, async (chunk) => {
+      const settled: Prepared[] = [];
+      for (const target of chunk) {
+        if (signal?.aborted || sourceOffline) return;
+        const current = shard.photos[target.id];
+        if (!current) continue;
+
+        let prepared: LocalImage;
+        try {
+          prepared = await prepareImage(current);
+        } catch (error) {
+          result.failed++;
+          onProgress({ message: `failed ${current.fileName}: ${(error as Error).message}` });
+          continue;
+        }
+
+        if (prepared.kind === "offline") {
+          onProgress({ message: `source offline: ${prepared.label}; connect it and retry.` });
+          result.failed++;
+          sourceOffline = true;
+          return;
+        }
+        if (prepared.kind === "missing") {
+          result.skipped++;
+          if (prepared.needsFfmpeg) {
+            result.needsFfmpeg++;
+            onProgress({ message: `no poster (ffmpeg not found): ${current.fileName}` });
+          } else {
+            onProgress({ message: `no local preview: ${current.fileName}` });
+          }
+          continue;
+        }
+        if (prepared.kind === "changed") {
+          await withShard(async () => {
+            const latest = shard.photos[current.id];
+            if (!latest) return;
+            shard.photos[current.id] = clearStaleDescription(latest, prepared.fingerprint);
+            assignLocalDuplicates(Object.values(shard.photos));
+            await invalidateThumbs(current.id);
+            await saveLocalShard(opts.sourceId, shard);
+            monthChanged = true;
+            anyChanged = true;
+          });
+          result.stale++;
+          result.skipped++;
+          onProgress({ message: `file changed since scan: ${current.fileName}; rescan before analyzing it.` });
+          continue;
+        }
+        if (signal?.aborted || sourceOffline) return;
+        settled.push({
+          current,
+          bytes: prepared.bytes,
+          context: captionContextFor(shard.photos[current.id] ?? current, sources),
+        });
+      }
+      if (settled.length === 0) return;
+
+      const batchCaption = provider.captionPhotos;
+      if (!batchCaption) {
+        for (const entry of settled) {
+          let caption: CaptionResult;
+          try {
+            caption = await provider.captionPhoto({
+              imageBase64: entry.bytes.toString("base64"),
+              mediaType: "image/jpeg",
+              context: entry.context,
+            } satisfies CaptionPhotoInput);
+          } catch (error) {
+            result.failed++;
+            onProgress({ message: `failed ${entry.current.fileName}: ${(error as Error).message}` });
+            continue;
+          }
+          await acceptCaption(entry, caption);
+        }
+        return;
+      }
+
+      let captions: CaptionResult[];
+      try {
+        captions = await batchCaption(
+          settled.map((entry) => ({
+            imageBase64: entry.bytes.toString("base64"),
+            mediaType: "image/jpeg" as const,
+            context: entry.context,
+          })),
+        );
+      } catch (error) {
+        result.failed += settled.length;
+        onProgress({ message: `batch failed (${settled.length}): ${(error as Error).message}` });
+        return;
+      }
+      for (const [i, entry] of settled.entries()) await acceptCaption(entry, captions[i]);
     });
 
     if (monthChanged) {
