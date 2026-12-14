@@ -7,6 +7,7 @@ import { CONTENT_LANGUAGES, SCHEMA_VERSION } from "@travel-archive/shared";
 import { assertNotShrinking, indexRecords, shardRecords } from "./writeGuard.js";
 import { HOME_SCHEMA } from "./homeSchema.js";
 import { ensureRegistryVersionForSource, isSourceId } from "./localSources.js";
+import { mirrorLocalFile } from "./localMirror.js";
 
 /**
  * The local photo source's own store, under `data/local/`.
@@ -206,7 +207,9 @@ export async function saveLocalIndex(sourceId: string, index: ArchiveIndexFile):
   index.schemaVersion = SCHEMA_VERSION;
   index.generatedAt = new Date().toISOString();
   await ensureRegistryVersionForSource(validSourceId);
-  await writeFileAtomic(sourcePath(validSourceId, LOCAL_INDEX_FILE), JSON.stringify(index, null, 2));
+  const body = JSON.stringify(index, null, 2);
+  await writeFileAtomic(sourcePath(validSourceId, LOCAL_INDEX_FILE), body);
+  await mirrorLocalFile(validSourceId, [LOCAL_INDEX_FILE], body);
 }
 
 /** The local map index, or null until local place data has been derived. */
@@ -228,6 +231,7 @@ export async function saveLocalHomeIndex(sourceId: string, file: HomeIndexFile):
   file.builtAt = new Date().toISOString();
   const body = JSON.stringify(file);
   await writeFileAtomic(sourcePath(sourceId, LOCAL_HOME_FILE), body);
+  await mirrorLocalFile(sourceId, [LOCAL_HOME_FILE], body);
   return Buffer.byteLength(body);
 }
 
@@ -272,7 +276,9 @@ export async function saveLocalShard(sourceId: string, shard: PhotoShard): Promi
     shardRecords,
   );
   shard.generatedAt = new Date().toISOString();
-  await writeFileAtomic(shardPath(validSourceId, month), JSON.stringify(shard, null, 2));
+  const body = JSON.stringify(shard, null, 2);
+  await writeFileAtomic(shardPath(validSourceId, month), body);
+  await mirrorLocalFile(validSourceId, [LOCAL_PHOTOS_DIR, `${month}.json`], body);
 }
 
 /** The local search index, or null when it has not been built yet. */
@@ -289,6 +295,7 @@ export async function loadLocalSearchIndex(sourceId: string): Promise<SearchInde
 export async function saveLocalSearchIndex(sourceId: string, file: SearchIndexFile): Promise<number> {
   const body = JSON.stringify(file);
   await writeFileAtomic(sourcePath(sourceId, LOCAL_SEARCH_FILE), body);
+  await mirrorLocalFile(sourceId, [LOCAL_SEARCH_FILE], body);
   return Buffer.byteLength(body);
 }
 
@@ -344,7 +351,10 @@ export async function saveLocalTranslations(sourceId: string, lang: string, part
   validateLocalLanguage(lang);
   if (file.lang !== lang || file.sourceLang !== "en") throw new Error("Local translation metadata does not match its path.");
   file.generatedAt = new Date().toISOString();
-  await writeFileAtomic(translationPath(sourceId, lang, part), JSON.stringify(file, null, 2));
+  const body = JSON.stringify(file, null, 2);
+  await writeFileAtomic(translationPath(sourceId, lang, part), body);
+  const relative = part === "index" ? ["i18n", lang, "index.json"] : ["i18n", lang, "photos", `${validateLocalMonth(part)}.json`];
+  await mirrorLocalFile(sourceId, relative, body);
 }
 
 /** Months with a local captions sidecar; no Graph or shared metadata reads. */

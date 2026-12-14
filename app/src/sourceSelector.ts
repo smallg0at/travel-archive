@@ -9,6 +9,7 @@ import {
   selectArchiveSource,
   setLocalSourceOptions,
 } from "./archiveSource";
+import { contentHealth, onContentHealthChange, syncContentHealth } from "./contentStatus";
 import { icon } from "./icons";
 import { num, ui } from "./i18n";
 import {
@@ -57,6 +58,7 @@ let statusesQueued = false;
 let lastStatusAt = 0;
 let statusTimer: number | null = null;
 let monitorListenersAttached = false;
+let contentListenerAttached = false;
 const statusListeners = new Set<() => void>();
 let notice: HTMLDivElement | null = null;
 
@@ -126,26 +128,23 @@ interface SelectedPresence {
 }
 
 function presenceForSelected(key: string): SelectedPresence | null {
-  const selected = selectedSourcePresence(key, localSourceOptions, statuses);
+  const selected = selectedSourcePresence(
+    key,
+    localSourceOptions,
+    statuses,
+    contentHealth() === "ok",
+  );
   if (!selected) return null;
-  const labels = selected.sourceIds.map((id) => localSourceOptions.find((source) => source.sourceId === id)?.label ?? id);
   if (selected.local) {
-    const label = labels[0];
-    const short = selected.status === "offline" ? ui.nav.sourceOffline : ui.nav.sourceAmbiguousShort;
+    const label = localSourceOptions.find((source) => source.sourceId === selected.sourceIds[0])?.label ?? selected.sourceIds[0];
     const notice =
       selected.status === "offline"
         ? ui.nav.sourceOfflineBanner(label)
         : ui.nav.sourceAmbiguousBanner(label);
-    return { status: selected.status, short, long: notice, notice };
+    return { status: selected.status, short: "", long: notice, notice };
   }
-  const long = selected.sourceIds
-    .map((id) => {
-      const label = localSourceOptions.find((source) => source.sourceId === id)?.label ?? id;
-      const status = statuses.get(id);
-      return `${label} ${status === "ambiguous" ? ui.settings.localSourceAmbiguous : ui.settings.localSourceOffline}`;
-    })
-    .join("; ");
-  return { status: selected.status, short: "", long, notice: ui.nav.sourcePartialBanner(labels.join("、")) };
+  const notice = ui.nav.sourceAllOfflineBanner;
+  return { status: "offline", short: "", long: notice, notice };
 }
 
 function createTrigger(host: HTMLElement): HTMLButtonElement {
@@ -197,7 +196,8 @@ function ensureNotice(): HTMLDivElement {
   if (notice) return notice;
   const node = document.createElement("div");
   node.id = "local-source-notice";
-  node.className = "server-banner local-source-banner";
+  // Reuse the same Fluent-style toast card as serverStatus/contentStatus.
+  node.className = "server-banner";
   node.setAttribute("role", "status");
   node.setAttribute("aria-live", "polite");
   const text = document.createElement("span");
@@ -591,6 +591,14 @@ export async function initArchiveSourceSelector(onSourceChange: () => void): Pro
       onChange?.();
     }
   });
+  if (!contentListenerAttached) {
+    contentListenerAttached = true;
+    onContentHealthChange(() => {
+      render();
+      if (menu && !menu.hidden) updateOpenMenu();
+    });
+  }
+  syncContentHealth();
   await refreshArchiveSourceOptions();
   ready = true;
   startStatusMonitor();

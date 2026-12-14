@@ -131,6 +131,15 @@ describe("local source management routes", () => {
     };
     expect(registry.sources[0].sourceId).toBe(source.sourceId);
 
+    expect((await call(all, "/sources/local/mirror", "POST", REMOTE, { sourceId: source.sourceId, mirror: false })).status).toBe(404);
+    expect((await call(all, "/sources/local/mirror", "POST", LOCAL, { sourceId: "local-missing", mirror: false })).status).toBe(404);
+    expect((await call(all, "/sources/local/mirror", "POST", LOCAL, { sourceId: source.sourceId, mirror: "no" })).status).toBe(400);
+    const mirrorOff = await call(all, "/sources/local/mirror", "POST", LOCAL, { sourceId: source.sourceId, mirror: false });
+    expect(mirrorOff.status).toBe(200);
+    expect(JSON.parse(mirrorOff.body)).toMatchObject({ sourceId: source.sourceId, mirror: false });
+    // Toggling the preference does not scan or create mirror files.
+    expect(existsSync(join(volume, "photos", ".travel-archive"))).toBe(false);
+
     const selectedFolder = join(volume, "selected");
     await mkdir(selectedFolder);
     const selected = await call(all, "/sources/local", "POST", LOCAL, {

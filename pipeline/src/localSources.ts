@@ -80,6 +80,12 @@ export interface LocalSourceRegistration {
    * comparison must key off this proof, never off "we looked and saw less".
    */
   lastFullScanAt: string | null;
+  /** Write the JSON metadata mirror into `<sourceDir>/.travel-archive/`. */
+  mirror: boolean;
+  /** Last successful file written to the source-side mirror. */
+  mirrorLastWriteAt: string | null;
+  /** Short reason the last mirror write failed; clears on the next success. */
+  mirrorLastError: string | null;
 }
 
 export interface LocalSourcesFile {
@@ -454,6 +460,21 @@ function validateEntry(entry: unknown, index: number): LocalSourceRegistration {
     fail("invalid lastFullScanAt");
   }
   if (record.registeredAt !== undefined && typeof record.registeredAt !== "string") fail("invalid registeredAt");
+  if (record.mirror !== undefined && typeof record.mirror !== "boolean") fail("invalid mirror");
+  if (
+    record.mirrorLastWriteAt !== undefined &&
+    record.mirrorLastWriteAt !== null &&
+    typeof record.mirrorLastWriteAt !== "string"
+  ) {
+    fail("invalid mirrorLastWriteAt");
+  }
+  if (
+    record.mirrorLastError !== undefined &&
+    record.mirrorLastError !== null &&
+    typeof record.mirrorLastError !== "string"
+  ) {
+    fail("invalid mirrorLastError");
+  }
 
   return {
     sourceId: sourceId as string,
@@ -463,6 +484,9 @@ function validateEntry(entry: unknown, index: number): LocalSourceRegistration {
     registeredAt: (record.registeredAt as string | undefined) ?? "",
     lastMountPath: (record.lastMountPath as string | null | undefined) ?? null,
     lastFullScanAt: (record.lastFullScanAt as string | null | undefined) ?? null,
+    mirror: (record.mirror as boolean | undefined) ?? true,
+    mirrorLastWriteAt: (record.mirrorLastWriteAt as string | null | undefined) ?? null,
+    mirrorLastError: (record.mirrorLastError as string | null | undefined) ?? null,
   };
 }
 
@@ -580,6 +604,9 @@ export function registerSource(input: RegistrationInput, file = defaultRegistryP
       lastMountPath: volumeRoot,
       // A moved or relabelled registration is not proof of a scan.
       lastFullScanAt: existing?.lastFullScanAt ?? null,
+      mirror: existing?.mirror ?? true,
+      mirrorLastWriteAt: existing?.mirrorLastWriteAt ?? null,
+      mirrorLastError: existing?.mirrorLastError ?? null,
     };
     const sources = existing
       ? registry.sources.map((item) => (item.sourceId === marker.sourceId ? entry : item))
@@ -661,6 +688,52 @@ export function recordMount(sourceId: string, volumeRoot: string, file = default
  */
 export function markFullScan(sourceId: string, at?: string, file = defaultRegistryPath()): Promise<LocalSourceRegistration> {
   return serialised(async () => patchEntry(file, sourceId, { lastFullScanAt: isoTime(at) }));
+}
+
+/** Persist a short mirror outcome without touching any other source field. */
+export function recordMirrorResult(
+  sourceId: string,
+  patch: { mirrorLastWriteAt?: string | null; mirrorLastError?: string | null },
+  file = defaultRegistryPath(),
+): Promise<LocalSourceRegistration | null> {
+  return serialised(async () => {
+    const registry = await readRegistry(file);
+    const existing = registry.sources.find((entry) => entry.sourceId === sourceId);
+    if (!existing) return null;
+    const updated: LocalSourceRegistration = { ...existing, ...patch };
+    if (updated.mirrorLastWriteAt === existing.mirrorLastWriteAt && updated.mirrorLastError === existing.mirrorLastError) {
+      return existing;
+    }
+    await writeRegistry(
+      { version: REGISTRY_VERSION, sources: registry.sources.map((entry) => (entry.sourceId === sourceId ? updated : entry)) },
+      file,
+    );
+    return updated;
+  });
+}
+
+/** Toggle the source-side mirror. This is a preference save: no scan and no files are written here. */
+export function setSourceMirror(
+  sourceId: string,
+  enabled: boolean,
+  file = defaultRegistryPath(),
+): Promise<LocalSourceRegistration> {
+  return serialised(async () => {
+    if (typeof enabled !== "boolean") throw new LocalSourceError("invalid-marker", "mirror must be a boolean");
+    const registry = await readRegistry(file);
+    const existing = registry.sources.find((entry) => entry.sourceId === sourceId);
+    if (!existing) throw new LocalSourceError("unknown-source", sourceId);
+    const updated: LocalSourceRegistration = {
+      ...existing,
+      mirror: enabled,
+      mirrorLastError: enabled && !existing.mirror ? null : existing.mirrorLastError,
+    };
+    await writeRegistry(
+      { version: REGISTRY_VERSION, sources: registry.sources.map((entry) => (entry.sourceId === sourceId ? updated : entry)) },
+      file,
+    );
+    return updated;
+  });
 }
 
 async function patchEntry(

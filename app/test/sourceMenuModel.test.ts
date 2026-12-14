@@ -38,25 +38,32 @@ describe("source menu model", () => {
       local: true,
       sourceIds: ["local-b"],
     });
-    expect(selectedSourcePresence("all", sources, statuses)).toEqual({
-      status: "offline",
-      local: false,
-      sourceIds: ["local-b"],
-    });
+    // All stays quiet while OneDrive answers or any local source is online.
+    expect(selectedSourcePresence("all", sources, statuses, true)).toBeNull();
+    expect(selectedSourcePresence("all", sources, statuses, false)).toBeNull();
     statuses.set("local-a", "ambiguous");
     expect(selectedSourcePresence("local:local-a", sources, statuses)).toEqual({
       status: "ambiguous",
       local: true,
       sourceIds: ["local-a"],
     });
-    statuses.set("local-b", "online");
-    expect(selectedSourcePresence("all", sources, statuses)).toEqual({
-      status: "ambiguous",
+    // All warns only when OneDrive and every local source are down together.
+    expect(selectedSourcePresence("all", sources, statuses, false)).toEqual({
+      status: "offline",
       local: false,
-      sourceIds: ["local-a"],
+      sourceIds: ["local-a", "local-b"],
     });
+    statuses.set("local-a", "offline");
+    expect(selectedSourcePresence("all", sources, statuses, false)).toEqual({
+      status: "offline",
+      local: false,
+      sourceIds: ["local-a", "local-b"],
+    });
+    expect(selectedSourcePresence("all", sources, statuses, true)).toBeNull();
+    statuses.set("local-b", "online");
+    expect(selectedSourcePresence("all", sources, statuses, false)).toBeNull();
     statuses.set("local-a", "checking");
-    expect(selectedSourcePresence("all", sources, statuses)).toBeNull();
+    expect(selectedSourcePresence("all", sources, statuses, false)).toBeNull();
   });
 
   it("reads photo totals from month summaries and tolerates a missing index", () => {

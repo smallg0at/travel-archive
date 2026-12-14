@@ -32,6 +32,7 @@ import {
   removeLocalSource,
   renameLocalSource,
   resolveLocalSource,
+  setLocalSourceMirror,
   startLocalScan,
   syncStatus,
   testNotification,
@@ -579,6 +580,24 @@ function showSourcePresence(line: HTMLElement, status: ReturnType<typeof localSo
   }
 }
 
+function mirrorSummary(source: LocalSourceOption): { text: string; tone: "ok" | "warn" | "muted" } {
+  if (!source.mirror) return { text: ui.settings.localSourceMirrorDisabled, tone: "muted" };
+  const error = source.mirrorLastError;
+  if (error) {
+    if (error === "offline" || error === "ambiguous") {
+      return { text: ui.settings.localSourceMirrorPending, tone: "muted" };
+    }
+    if (error === "read-only") return { text: ui.settings.localSourceMirrorReadOnly, tone: "warn" };
+    if (error === "no-space") return { text: ui.settings.localSourceMirrorNoSpace, tone: "warn" };
+    return { text: ui.settings.localSourceMirrorFailed(error), tone: "warn" };
+  }
+  if (!source.mirrorLastWriteAt) return { text: ui.settings.localSourceMirrorNever, tone: "muted" };
+  return {
+    text: `${ui.settings.localSourceMirrorLast}: ${relative(source.mirrorLastWriteAt)}`,
+    tone: "ok",
+  };
+}
+
 function localSourceCard(
   source: LocalSourceOption,
   afterScan: () => void,
@@ -674,6 +693,54 @@ function localSourceCard(
   const path = row(ui.settings.localSourceLastPath, source.lastMountPath ?? ui.settings.localSourceNotChecked);
   path.classList.add("is-path");
   card.appendChild(path);
+
+  const mirrorBox = el<HTMLDivElement>(`
+    <div class="set-source-mirror">
+      <div class="set-source-mirror-head">
+        <div class="set-source-mirror-copy">
+          <div class="set-source-mirror-title"></div>
+          <div class="set-source-mirror-note"></div>
+        </div>
+        <button type="button" class="set-switch" role="switch"></button>
+      </div>
+      <div class="set-source-mirror-status"></div>
+    </div>
+  `);
+  mirrorBox.querySelector(".set-source-mirror-title")!.textContent = ui.settings.localSourceMirror;
+  mirrorBox.querySelector(".set-source-mirror-note")!.textContent = ui.settings.localSourceMirrorNote;
+  const mirrorSwitch = mirrorBox.querySelector<HTMLButtonElement>(".set-switch")!;
+  mirrorSwitch.setAttribute("aria-label", ui.settings.localSourceMirrorLabel);
+  mirrorSwitch.setAttribute("aria-checked", String(source.mirror));
+  mirrorSwitch.classList.toggle("is-on", source.mirror);
+  const mirrorStatus = mirrorBox.querySelector<HTMLElement>(".set-source-mirror-status")!;
+  const paintMirror = (current: LocalSourceOption) => {
+    mirrorSwitch.setAttribute("aria-checked", String(current.mirror));
+    mirrorSwitch.classList.toggle("is-on", current.mirror);
+    const summary = mirrorSummary(current);
+    mirrorStatus.textContent = summary.text;
+    mirrorStatus.className = `set-source-mirror-status tone-${summary.tone}`;
+  };
+  paintMirror(source);
+  let savingMirror = false;
+  mirrorSwitch.addEventListener("click", () => {
+    if (savingMirror) return;
+    savingMirror = true;
+    mirrorSwitch.disabled = true;
+    const next: LocalSourceOption = { ...source, mirror: !source.mirror };
+    paintMirror(next);
+    void setLocalSourceMirror(source.sourceId, next.mirror)
+      .then(async () => {
+        await refreshSources();
+      })
+      .catch((error: Error) => {
+        savingMirror = false;
+        paintMirror(source);
+        mirrorSwitch.disabled = false;
+        mirrorStatus.textContent = error.message;
+        mirrorStatus.className = "set-source-mirror-status tone-warn";
+      });
+  });
+  card.appendChild(mirrorBox);
   card.appendChild(progress);
 
   const actions = el<HTMLDivElement>(`<div class="set-actions set-source-actions"></div>`);

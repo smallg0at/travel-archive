@@ -24,16 +24,20 @@ export function selectedSourcePresence(
   selectedKey: string,
   sources: readonly PresenceSource[],
   statuses: ReadonlyMap<string, SourceMenuStatus>,
+  onedriveAvailable = true,
 ): SelectedSourcePresence | null {
   const badStatus = (status: SourceMenuStatus | undefined): status is "offline" | "ambiguous" =>
     status === "offline" || status === "ambiguous";
   if (selectedKey === "all") {
-    const bad = sources.filter((source) => badStatus(statuses.get(source.sourceId)));
-    if (!bad.length) return null;
+    // All is still useful while any one archive answers. Warn only when
+    // OneDrive and every registered local source are unavailable together.
+    if (onedriveAvailable || !sources.length) return null;
+    const allLocalDown = sources.every((source) => badStatus(statuses.get(source.sourceId)));
+    if (!allLocalDown) return null;
     return {
-      status: bad.some((source) => statuses.get(source.sourceId) === "offline") ? "offline" : "ambiguous",
+      status: sources.some((source) => statuses.get(source.sourceId) === "offline") ? "offline" : "ambiguous",
       local: false,
-      sourceIds: bad.map((source) => source.sourceId),
+      sourceIds: sources.map((source) => source.sourceId),
     };
   }
   if (!selectedKey.startsWith("local:")) return null;

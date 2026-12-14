@@ -20,6 +20,7 @@ import { ui } from "./i18n";
 export type ContentHealth = "ok" | "offline" | "remote";
 
 let health: ContentHealth = "ok";
+const healthListeners = new Set<() => void>();
 let banner: HTMLElement | null = null;
 let probing = false;
 let lastProbe = 0;
@@ -32,10 +33,27 @@ export function contentHealth(): ContentHealth {
   return health;
 }
 
+/** Lets the source switcher reuse this OneDrive availability signal. */
+export function onContentHealthChange(listener: () => void): () => void {
+  healthListeners.add(listener);
+  return () => healthListeners.delete(listener);
+}
+
+/** Latest answer learned from a media failure, without waiting for the next image. */
+export function syncContentHealth(): void {
+  void healthResult()
+    .then((result) => {
+      if (!result.ok) set("offline");
+      else set(result.health.content === "unavailable" ? "remote" : "ok");
+    })
+    .catch(() => {});
+}
+
 function set(next: ContentHealth): void {
   if (health === next) return;
   health = next;
   render();
+  for (const listener of [...healthListeners]) listener();
 }
 
 /** An image the server already knows it could not fetch: no probe needed. */

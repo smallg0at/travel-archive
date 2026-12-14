@@ -6,6 +6,7 @@ import {
   registerSource,
   renameSource,
   resolveSource,
+  setSourceMirror,
   type LocalSourceError,
   type RegistrationInput,
 } from "../../localSources.js";
@@ -126,6 +127,26 @@ export const localSourceRoutes = (ctx: RouteContext): Route[] => {
         try {
           const updated = await renameSource(body.sourceId, body.label, markerDir);
           invalidateLocalMediaCache();
+          return json(res, 200, updated);
+        } catch (error) {
+          const sourceError = error as LocalSourceError;
+          if (sourceError.name !== "LocalSourceError") throw error;
+          return json(res, sourceError.code === "unknown-source" ? 404 : 400, { error: sourceError.message, code: sourceError.code });
+        }
+      },
+    ],
+    [
+      /^\/sources\/local\/mirror$/,
+      "POST",
+      async (req, res) => {
+        if (localOnly(req, res)) return;
+        const body = await readJsonBody<{ sourceId?: unknown; mirror?: unknown }>(req);
+        if (typeof body.sourceId !== "string" || !isSourceId(body.sourceId)) {
+          return json(res, 400, { error: "sourceId is required and must be valid" });
+        }
+        if (typeof body.mirror !== "boolean") return json(res, 400, { error: "mirror must be a boolean" });
+        try {
+          const updated = await setSourceMirror(body.sourceId, body.mirror);
           return json(res, 200, updated);
         } catch (error) {
           const sourceError = error as LocalSourceError;

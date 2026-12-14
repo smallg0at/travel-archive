@@ -4,6 +4,7 @@ import type { PhotoRecord } from "@travel-archive/shared";
 import { extractExifFile } from "./exif.js";
 import { fingerprintFile } from "./localFingerprint.js";
 import { localMediaKind } from "./localMediaTypes.js";
+import { isMirrorPath } from "./localMirror.js";
 import { localPhotoRecord } from "./localRecord.js";
 import { resolveCaptureTime } from "./util.js";
 
@@ -85,6 +86,8 @@ async function listCandidates(
 
     for (const entry of entries) {
       const rel = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
+      // The mirror lives beside the photos and is never scanned as media.
+      if (isMirrorPath(rel)) continue;
       // Do not follow symlinks or Windows junctions. Their targets may be
       // outside the registered source, or may cause a recursive scan loop.
       // Treat their presence as an incomplete scan so a skipped old record is

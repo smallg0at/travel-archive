@@ -270,6 +270,9 @@ describe("registry file", () => {
       registeredAt: NOW,
       lastMountPath: null,
       lastFullScanAt: null,
+      mirror: true,
+      mirrorLastWriteAt: null,
+      mirrorLastError: null,
     };
     await writeRegistry({ version: REGISTRY_VERSION, sources: [entry] }, file);
 
@@ -289,6 +292,9 @@ describe("registry file", () => {
       registeredAt: NOW,
       lastMountPath: null,
       lastFullScanAt: null,
+      mirror: true,
+      mirrorLastWriteAt: null,
+      mirrorLastError: null,
     };
     await writeFile(file, JSON.stringify({ version: LEGACY_REGISTRY_VERSION, sources: [entry] }), "utf-8");
 

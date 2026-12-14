@@ -359,6 +359,9 @@ export interface LocalSourceOption {
   registeredAt: string;
   lastMountPath: string | null;
   lastFullScanAt: string | null;
+  mirror: boolean;
+  mirrorLastWriteAt: string | null;
+  mirrorLastError: string | null;
 }
 
 export interface LocalSourceLocation {
@@ -480,6 +483,10 @@ export function removeLocalSource(sourceId: string): Promise<{ ok: boolean }> {
 
 export function renameLocalSource(sourceId: string, label: string): Promise<LocalSourceOption> {
   return post<LocalSourceOption>("/sources/local/rename", { sourceId, label });
+}
+
+export function setLocalSourceMirror(sourceId: string, mirror: boolean): Promise<LocalSourceOption> {
+  return post<LocalSourceOption>("/sources/local/mirror", { sourceId, mirror });
 }
 
 export function resolveLocalSource(sourceId: string): Promise<LocalSourceResolution> {

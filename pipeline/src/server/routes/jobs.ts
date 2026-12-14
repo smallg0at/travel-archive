@@ -17,6 +17,7 @@ import { parseTranslateOptions, planTranslate, runTranslate } from "../../jobs/t
 import { runTrip } from "../../jobs/trip.js";
 import { isSourceId, markFullScan, readRegistry, recordMount, resolveSource } from "../../localSources.js";
 import { invalidateLocalMediaCache } from "../../localMedia.js";
+import { isMirrorPath } from "../../localMirror.js";
 import { enumerateVolumeRoots } from "../../localVolumes.js";
 import { json, readJsonBody, refuseIfBusy, type Route } from "../http.js";
 import * as jobs from "../jobs.js";
@@ -114,6 +115,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
       const ignored = source.ignore.map((path) => (process.platform === "win32" ? path.toLowerCase() : path));
       const matchesIgnore = (relativePath: string): boolean => {
         const path = process.platform === "win32" ? relativePath.toLowerCase() : relativePath;
+        if (isMirrorPath(relativePath)) return true;
         return ignored.some((entry) => path === entry || path.startsWith(`${entry}/`));
       };
 
