@@ -520,14 +520,16 @@ export function showSetup(opts: { onDone: () => void }): void {
       });
       row.appendChild(select);
       const picked = (state.config?.providers ?? []).find((p) => p.id === select.value);
-      const cloud = picked?.scope !== "local";
+      // Local services normally need no key, except ones whose own API
+      // requires it (Unsloth Desktop), so they still show the key field.
+      const needsKey = picked?.scope !== "local" || picked?.requiresKey === true;
       // "Missing" counts a typed key too, and it is a **function**: the
       // footer repaints per keystroke, and a render-time const would hand it
       // the value from before the first character (which is exactly how the
       // reviewer's garbage key still changed nothing on screen).
       const keyMissingNow = (): boolean =>
         !!state.config &&
-        cloud &&
+        needsKey &&
         picked?.editable.apiKey !== false &&
         !Boolean(picked?.hasKey) &&
         state.keyDraft.trim() === "";
@@ -536,7 +538,7 @@ export function showSetup(opts: { onDone: () => void }): void {
         if (state.keyDraft.trim()) return el(`<p class="set-note">${ui.setup.keyTyped}</p>`);
         return el(`<p class="set-note tone-warn">${ui.setup.keyMissing}</p>`);
       };
-      if (cloud) {
+      if (needsKey) {
         const key = el<HTMLInputElement>(`<input type="password" class="setup-input" autocomplete="off"></input>`);
         key.placeholder = ui.setup.aiKeyHint;
         key.value = state.keyDraft;
@@ -552,7 +554,7 @@ export function showSetup(opts: { onDone: () => void }): void {
       card.appendChild(row);
       // Whether the choice already works — the one thing an empty box cannot
       // tell you (the saved key lives in .env and is never shown).
-      if (cloud && state.config) {
+      if (needsKey && state.config) {
         const keyState = el(`<div id="setup-keystate"></div>`);
         keyState.appendChild(keyStateNode());
         card.appendChild(keyState);

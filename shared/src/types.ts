@@ -754,6 +754,8 @@ export interface ProviderOption {
   /** The `.env` variable the key is written to, so the form can target it. */
   apiKeyEnv: string;
   hasKey: boolean;
+  /** A local service that still requires its own API key (for example Unsloth Desktop). */
+  requiresKey?: boolean;
   /** Where a key for this service is made, or null when none is needed. */
   platformUrl: string | null;
   /** Gemini's Batch API only; false makes the Batch checkbox meaningless. */

@@ -15,6 +15,8 @@ describe("the provider probe and a local key", () => {
     vi.unstubAllGlobals();
     delete process.env.LMSTUDIO_API_KEY;
     delete process.env.LMSTUDIO_BASE_URL;
+    delete process.env.UNSLOTH_API_KEY;
+    delete process.env.UNSLOTH_BASE_URL;
   });
 
   const stubFetch = (status: number) => {
@@ -47,5 +49,19 @@ describe("the provider probe and a local key", () => {
     expect(verdict.ok).toBe(false);
     if (verdict.ok) return;
     expect(verdict.kind).toBe("auth");
+  });
+
+  it("sends Unsloth Desktop's key to its default /v1/models probe", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      urls.push(String(url));
+      seen.push((init.headers ?? {}) as Record<string, string>);
+      return new Response("{}", { status: 200 });
+    });
+    process.env.UNSLOTH_API_KEY = "sk-unsloth-test";
+    const verdict = await validateProvider("unsloth");
+    expect(verdict.ok).toBe(true);
+    expect(urls[0]).toBe("http://127.0.0.1:8888/v1/models");
+    expect(seen[0]?.authorization).toBe("Bearer sk-unsloth-test");
   });
 });

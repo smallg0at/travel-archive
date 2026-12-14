@@ -568,6 +568,7 @@ export const en = {
       openrouter: "OpenRouter",
       ollama: "Local (Ollama)",
       lmstudio: "Local (LM Studio)",
+      unsloth: "Local (Unsloth Desktop)",
     },
 
     proxy: "Network proxy",

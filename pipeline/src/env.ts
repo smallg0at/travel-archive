@@ -92,7 +92,7 @@ function fromEnv(name: string): string | undefined {
  */
 function defaultAnalyzeConcurrency(): number {
   const id = fromEnv("AI_PROVIDER") ?? "deepseek";
-  return id === "ollama" || id === "lmstudio" ? 2 : 4;
+  return id === "ollama" || id === "lmstudio" || id === "unsloth" ? 2 : 4;
 }
 
 function required(name: string, fallback?: string): string {

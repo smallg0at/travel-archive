@@ -543,6 +543,7 @@ export const zhHans: Messages = {
       openrouter: "OpenRouter",
       ollama: "本地（Ollama）",
       lmstudio: "本地（LM Studio）",
+      unsloth: "本地（Unsloth Desktop）",
     },
 
     proxy: "网络代理",

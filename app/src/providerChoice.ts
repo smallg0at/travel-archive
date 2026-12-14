@@ -24,15 +24,18 @@ export function providerName(option: ProviderOption): string {
 /** Whether a service can be used as it stands, and how to say it without lying. */
 export function keyState(option: ProviderOption): { text: string; warn: boolean } {
   if (option.hasKey) return { text: ui.settings.providerKeySet, warn: false };
-  // A local service is ready without a key: saying "no key" about LM Studio is
-  // the same lie as asking it for one.
-  if (option.scope === "local") return { text: ui.settings.providerLocalNoKey, warn: false };
+  // A local service is ready without a key unless its own API requires one
+  // (Unsloth Desktop); saying "no key" about LM Studio is the same lie as
+  // asking it for one.
+  if (option.scope === "local" && !option.requiresKey) {
+    return { text: ui.settings.providerLocalNoKey, warn: false };
+  }
   return { text: ui.settings.providerKeyMissing, warn: true };
 }
 
 /** Whether this service would work right now, key or no key. */
-export function usableAsIs(option: ProviderOption | undefined): boolean {
-  return !!option && (option.hasKey || option.scope === "local");
+export function usableAsIs(option: ProviderOption | undefined): option is ProviderOption {
+  return !!option && (option.hasKey || (option.scope === "local" && !option.requiresKey));
 }
 
 /** The services that run on this machine — the only ones a local pass may use. */
@@ -285,7 +288,7 @@ export function providerChoice(opts: ProviderChoiceOptions): ProviderChoice {
     const active = candidates().find((p) => p.id === activeId);
     // A local service is ready without a key: saying "no key" of LM Studio is
     // the same lie as asking it for one.
-    const usable = !!active && (active.hasKey || active.scope === "local");
+    const usable = usableAsIs(active);
     // Three states, not two: nothing chosen, a service the server named that
     // is not on offer here, and a service that is in force and usable. The
     // middle one is the screenshot section's — the service in force there is

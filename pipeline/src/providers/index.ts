@@ -36,6 +36,8 @@ export interface ProviderPreset {
   baseUrl?: string;
   model: string;
   apiKeyEnv: string;
+  /** A local service whose own API requires a key (Unsloth Desktop). */
+  requiresKey?: boolean;
   /** Where a key for this service is made; local services take none. */
   platformUrl?: string | null;
   /** OpenAI-compatible only: send `response_format`, or leave it to the prompt. */
@@ -156,6 +158,23 @@ const RAW_PRESETS: ProviderPreset[] = [
     baseUrl: "http://127.0.0.1:1234/v1",
     model: "qwen/qwen3.5-9b",
     apiKeyEnv: "LMSTUDIO_API_KEY",
+    jsonMode: "prompt",
+    reasoningEffort: "none",
+  },
+  {
+    // Unsloth Desktop exposes an OpenAI-compatible endpoint on local port 8888
+    // (UNSLOTH_DESKTOP_PORT overrides it). It requires an API key created in
+    // Unsloth's Settings -> API (sk-unsloth-...), stored here as UNSLOTH_API_KEY.
+    // Like LM Studio, opt out of response_format's json_object and ask local
+    // reasoning models for no extra thinking.
+    id: "unsloth",
+    label: "Local (Unsloth Desktop)",
+    kind: "openai",
+    scope: "local",
+    baseUrl: "http://127.0.0.1:8888/v1",
+    model: "unsloth/Qwen3.5-9B-GGUF",
+    apiKeyEnv: "UNSLOTH_API_KEY",
+    requiresKey: true,
     jsonMode: "prompt",
     reasoningEffort: "none",
   },

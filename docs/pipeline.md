@@ -116,7 +116,7 @@ implementation of the `AiProvider` interface (`pipeline/src/providers/types.ts`)
 matches `AI_PROVIDER` in `.env`.
 
 - `providers/gemini.ts` — Google's SDK with a server-enforced `responseSchema`, and the only provider with a Batch API. **Verified working** against the real API (`pipeline/scripts/smoke-gemini.mjs` — run it any time after changing this file to sanity-check without needing OneDrive access). Default model is `gemini-3.7-flash`.
-- `providers/openaiCompatible.ts` — every service that speaks Chat Completions with `image_url` data URLs: DeepSeek (default when `AI_PROVIDER` is unset), SiliconFlow, DashScope, Zhipu, Moonshot, OpenRouter, and local Ollama / LM Studio. Adding one is an entry in the preset table in `providers/index.ts`, not a new module.
+- `providers/openaiCompatible.ts` — every service that speaks Chat Completions with `image_url` data URLs: DeepSeek (default when `AI_PROVIDER` is unset), SiliconFlow, DashScope, Zhipu, Moonshot, OpenRouter, and local Ollama / LM Studio / Unsloth Desktop. Adding one is an entry in the preset table in `providers/index.ts`, not a new module. Unsloth Desktop uses its local OpenAI-compatible endpoint on port 8888 and requires an API key made in Unsloth's Settings → API (`UNSLOTH_API_KEY`).
 
 To add another provider (a local model, a different vendor): implement
 `captionPhoto` and `summarizeDay` per the `AiProvider` interface in a new
