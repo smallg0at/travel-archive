@@ -47,8 +47,11 @@
           </button>
           <img class="sidebar-header-icon" src="/brand/app-icon.svg" alt="" />
           <span class="sidebar-header-title">Photo Archive</span>
+          <span class="archive-source-slot" data-source-slot hidden>
+            <span class="titlebar-breadcrumb-sep" aria-hidden="true">/</span>
+            <span class="archive-source-host" data-source-picker-host></span>
+          </span>
         </div>
-        <div id="archive-source-picker" hidden></div>
         <!-- Home, pinned above the nav: it is where the app starts, not one of
              the tools at the bottom. -->
         <div id="nav-top"></div>
@@ -68,6 +71,10 @@
           </button>
           <img class="sidebar-header-icon" src="/brand/app-icon.svg" alt="" />
           <span class="main-header-title">Photo Archive</span>
+          <span class="archive-source-slot" data-source-slot hidden>
+            <span class="titlebar-breadcrumb-sep" aria-hidden="true">/</span>
+            <span class="archive-source-host" data-source-picker-host></span>
+          </span>
         </header>
         <main id="content"></main>
       </div>

@@ -1,6 +1,6 @@
 import type { ArchiveIndexFile, SearchIndexFile } from "@travel-archive/shared";
 import { ServerUnavailableError, dayMeta, loadIndex, loadMonth, loadSearchIndex, needsSignIn } from "./archiveData";
-import { appendPhotoSourceBadge, el, hydrateAll, lazyImg, sourceKeyForPhoto } from "./photoUi";
+import { el, hydrateAll, lazyImg, sourceKeyForPhoto } from "./photoUi";
 import { localizedDayText, loc, sourceKeyForTripId } from "./contentLang";
 import { ensureScreenCaptions, onScreenCaptions, screenSearchRows } from "./screenCaptions";
 import { ui } from "./i18n";
@@ -242,7 +242,6 @@ async function render(query: string): Promise<void> {
         });
         const cell = el<HTMLDivElement>(`<div class="search-cell"></div>`);
         cell.appendChild(thumb);
-        appendPhotoSourceBadge(cell, photo);
         host.appendChild(cell);
         return thumb;
       }),

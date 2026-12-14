@@ -478,6 +478,10 @@ export function removeLocalSource(sourceId: string): Promise<{ ok: boolean }> {
   return post<{ ok: boolean }>("/sources/local/remove", { sourceId });
 }
 
+export function renameLocalSource(sourceId: string, label: string): Promise<LocalSourceOption> {
+  return post<LocalSourceOption>("/sources/local/rename", { sourceId, label });
+}
+
 export function resolveLocalSource(sourceId: string): Promise<LocalSourceResolution> {
   return post<LocalSourceResolution>("/sources/local/resolve", { sourceId });
 }

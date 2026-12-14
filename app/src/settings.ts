@@ -30,6 +30,7 @@ import {
   listLocalSources,
   registerLocalSource,
   removeLocalSource,
+  renameLocalSource,
   resolveLocalSource,
   startLocalScan,
   syncStatus,
@@ -564,9 +565,75 @@ function localSourceCard(
   refreshSources: () => Promise<void>,
 ): HTMLElement {
   const card = el<HTMLElement>(`<article class="set-source-card"></article>`);
+  const head = el<HTMLDivElement>(`<div class="set-source-head"></div>`);
   const title = el<HTMLHeadingElement>(`<h4 class="set-source-title"></h4>`);
   title.textContent = source.label;
-  card.appendChild(title);
+  head.appendChild(title);
+  card.appendChild(head);
+
+  const progress = el<HTMLDivElement>(`<div class="set-progress" hidden></div>`);
+  const renameForm = el<HTMLDivElement>(`<div class="set-source-rename-form" hidden></div>`);
+  const renameInput = el<HTMLInputElement>(`<input type="text" class="set-select set-source-rename-input" autocomplete="off" />`);
+  renameInput.setAttribute("aria-label", ui.settings.localSourceRenameLabel);
+  const renameActions = el<HTMLDivElement>(`<div class="set-actions set-source-rename-actions"></div>`);
+  let savingRename = false;
+  const closeRename = () => {
+    renameForm.hidden = true;
+    head.hidden = false;
+    renameBtn.focus();
+  };
+  const submitRename = () => {
+    if (savingRename) return;
+    const label = renameInput.value.trim();
+    if (!label) {
+      progress.hidden = false;
+      progress.textContent = ui.settings.localSourceLabelRequired;
+      renameInput.focus();
+      return;
+    }
+    if (label === source.label) {
+      closeRename();
+      return;
+    }
+    savingRename = true;
+    renameSave.disabled = true;
+    progress.hidden = true;
+    void renameLocalSource(source.sourceId, label)
+      .then(async () => {
+        await refreshSources();
+        await refreshArchiveSourceOptions();
+      })
+      .catch((error: Error) => {
+        progress.hidden = false;
+        progress.textContent = error.message;
+        savingRename = false;
+        renameSave.disabled = false;
+      });
+  };
+  const renameSave = button(ui.common.save, submitRename, "primary");
+  const renameCancel = button(ui.common.cancel, closeRename);
+  renameActions.append(renameSave, renameCancel);
+  renameForm.append(renameInput, renameActions);
+  renameInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      submitRename();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeRename();
+    }
+  });
+  const renameBtn = button(ui.settings.localSourceRename, () => {
+    renameInput.value = source.label;
+    renameForm.hidden = false;
+    head.hidden = true;
+    progress.hidden = true;
+    renameInput.focus();
+    renameInput.select();
+  });
+  renameBtn.classList.add("set-source-rename");
+  head.appendChild(renameBtn);
+  card.appendChild(renameForm);
 
   const status = sourceStatusLine();
   card.appendChild(status);
@@ -574,8 +641,6 @@ function localSourceCard(
   const path = row(ui.settings.localSourceLastPath, source.lastMountPath ?? ui.settings.localSourceNotChecked);
   path.classList.add("is-path");
   card.appendChild(path);
-
-  const progress = el<HTMLDivElement>(`<div class="set-progress" hidden></div>`);
   card.appendChild(progress);
 
   const actions = el<HTMLDivElement>(`<div class="set-actions set-source-actions"></div>`);

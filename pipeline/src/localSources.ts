@@ -607,6 +607,45 @@ export function removeSource(sourceId: string, file = defaultRegistryPath()): Pr
   });
 }
 
+/**
+ * Change only the display name of a registered source. The source id, paths,
+ * index and scan state stay untouched. When the source is online its marker
+ * gets the same label; an offline source keeps its old marker until it is
+ * reachable again, while the registry name updates immediately.
+ */
+export function renameSource(
+  sourceId: string,
+  rawLabel: string,
+  markerDir: string | null = null,
+  file = defaultRegistryPath(),
+): Promise<LocalSourceRegistration> {
+  return serialised(async () => {
+    const label = cleanLabel(rawLabel);
+    const registry = await readRegistry(file);
+    const existing = registry.sources.find((entry) => entry.sourceId === sourceId);
+    if (!existing) throw new LocalSourceError("unknown-source", sourceId);
+    if (markerDir) {
+      const inspection = await inspectSourceMarker(markerDir);
+      if (inspection.state !== "valid" || inspection.marker.sourceId !== sourceId) {
+        throw new LocalSourceError("invalid-marker", "source marker does not match this registration");
+      }
+      if (inspection.marker.label !== label) {
+        try {
+          await writeSourceMarker(markerDir, { ...inspection.marker, label });
+        } catch (error) {
+          throw new LocalSourceError("marker-unwritable", (error as Error).message);
+        }
+      }
+    }
+    const updated: LocalSourceRegistration = { ...existing, label };
+    await writeRegistry(
+      { version: REGISTRY_VERSION, sources: registry.sources.map((entry) => (entry.sourceId === sourceId ? updated : entry)) },
+      file,
+    );
+    return updated;
+  });
+}
+
 /** Record where the source answered last. Diagnostic hint, never identity. */
 export function recordMount(sourceId: string, volumeRoot: string, file = defaultRegistryPath()): Promise<LocalSourceRegistration> {
   return serialised(async () => {

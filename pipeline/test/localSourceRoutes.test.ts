@@ -143,4 +143,39 @@ describe("local source management routes", () => {
     };
     expect(afterRemoval.sources.map((entry) => entry.sourceId)).toEqual([source.sourceId]);
   });
+
+  it("renames a source without changing its id, index or offline registration", async () => {
+    home = await mkdtemp(join(tmpdir(), "local-source-rename-home-"));
+    volume = await mkdtemp(join(tmpdir(), "local-source-rename-volume-"));
+    process.env.ARCHIVE_HOME = home;
+    const folder = join(volume, "photos");
+    await mkdir(folder);
+    const ctx = {
+      access: { isLocal: (req: IncomingMessage) => req.socket.remoteAddress === LOCAL },
+    } as unknown as RouteContext;
+    const all = localSourceRoutes(ctx);
+    const registered = await call(all, "/sources/local", "POST", LOCAL, { volumeRoot: volume, relativeDir: "photos", label: "Old name" });
+    expect(registered.status).toBe(201);
+    const source = JSON.parse(registered.body) as { sourceId: string; lastFullScanAt: string | null };
+    const marker = JSON.parse(await readFile(join(folder, SOURCE_MARKER_FILE), "utf-8")) as { sourceId: string; label: string };
+    expect(marker).toMatchObject({ sourceId: source.sourceId, label: "Old name" });
+
+    expect((await call(all, "/sources/local/rename", "POST", REMOTE, { sourceId: source.sourceId, label: "Hijacked" })).status).toBe(404);
+    expect((await call(all, "/sources/local/rename", "POST", LOCAL, { sourceId: source.sourceId, label: "   " })).status).toBe(400);
+    expect((await call(all, "/sources/local/rename", "POST", LOCAL, { sourceId: "local-missing", label: "Nope" })).status).toBe(404);
+
+    const online = await call(all, "/sources/local/rename", "POST", LOCAL, { sourceId: source.sourceId, label: "New name", volumeRoots: [volume] });
+    expect(online.status).toBe(200);
+    expect(JSON.parse(online.body)).toMatchObject({ sourceId: source.sourceId, label: "New name", lastFullScanAt: source.lastFullScanAt });
+    expect(JSON.parse(await readFile(join(folder, SOURCE_MARKER_FILE), "utf-8"))).toMatchObject({ sourceId: source.sourceId, label: "New name" });
+
+    await rm(folder, { recursive: true, force: true });
+    const offline = await call(all, "/sources/local/rename", "POST", LOCAL, { sourceId: source.sourceId, label: "Offline name", volumeRoots: [volume] });
+    expect(offline.status).toBe(200);
+    const registry = JSON.parse(await readFile(join(home, "data", "local", "sources.json"), "utf-8")) as {
+      sources: { sourceId: string; label: string }[];
+    };
+    expect(registry.sources).toEqual([expect.objectContaining({ sourceId: source.sourceId, label: "Offline name" })]);
+    expect(existsSync(join(home, "data", "local", "photos"))).toBe(false);
+  });
 });

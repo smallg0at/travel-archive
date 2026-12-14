@@ -9,7 +9,8 @@ import type {
 } from "@travel-archive/shared";
 import { icon } from "./icons";
 import { loadHomeIndex, loadMonth, SignInRequiredError } from "./archiveData";
-import { appendPhotoSourceBadge, el, lazyImg } from "./photoUi";
+import { el, lazyImg } from "./photoUi";
+import { usesYearView } from "./yearView";
 import { openPhoto, syncPhotoRoute } from "./viewer";
 import { setBaseView, setIndex, splitPhoto } from "./photoRoute";
 import { renderDayBody } from "./render";
@@ -24,7 +25,6 @@ import {
   activeLocalSourceId,
   canGenerateForCurrentArchive,
   currentArchiveSourceKey,
-  localSourceLabel,
 } from "./archiveSource";
 import { releaseSettings, showSettings } from "./settings";
 import { showGenerate, whenGenerationReady } from "./tripMode";
@@ -251,7 +251,7 @@ function dayIndexOf(index: ArchiveIndexFile): Map<string, DayRecord> {
   return new Map(index.sections.flatMap((s) => s.days).map((d) => [d.date, d] as const));
 }
 
-function renderAlbumGrid(photos: PhotoRecord[]): HTMLElement {
+function renderAlbumGrid(photos: PhotoRecord[], session: PhotoRecord[] = photos): HTMLElement {
   const grid = el<HTMLDivElement>(`<div class="album-grid"></div>`);
   const imgs: HTMLImageElement[] = [];
   for (const [index, photo] of photos.entries()) {
@@ -262,11 +262,10 @@ function renderAlbumGrid(photos: PhotoRecord[]): HTMLElement {
     if (isRetimable(photo)) img.dataset.retimable = "";
     // Unless the click is picking photos to retime — see retime.ts.
     img.addEventListener("click", (event) => {
-      if (!selectionClick(event, photos, imgs, index)) openPhoto(photo, photos);
+      if (!selectionClick(event, photos, imgs, index)) openPhoto(photo, session);
     });
     imgs.push(img);
     cell.appendChild(img);
-    appendPhotoSourceBadge(cell, photo);
     grid.appendChild(cell);
   }
   return grid;
@@ -369,12 +368,6 @@ function sourceKeyForGroup(group: DaySourceGroup): string {
   return group.kind === "local" ? `local:${group.sourceId}` : "onedrive";
 }
 
-function sourceLabelForGroup(group: DaySourceGroup): string {
-  return group.kind === "local"
-    ? localSourceLabel(group.sourceId) ?? group.sourceId
-    : ui.settings.oneDrive;
-}
-
 function dayFromSourceGroup(day: DayRecord, group: DaySourceGroup): DayRecord {
   return {
     ...day,
@@ -420,7 +413,6 @@ function renderDaySection(
     return {
       sourceId,
       sourceKey,
-      label: sourceLabelForGroup(group),
       day: locDay(dayFromSourceGroup(day!, group), sourceKey),
     };
   });
@@ -430,7 +422,6 @@ function renderDaySection(
     sourceViews.push({
       sourceId,
       sourceKey,
-      label: sourceId ? localSourceLabel(sourceId) ?? sourceId : ui.settings.oneDrive,
       day: locDay(day, sourceKey),
     });
   }
@@ -477,25 +468,19 @@ function renderDaySection(
   if (sourceSeparated) {
     const groupsNode = el<HTMLDivElement>(`<div class="day-source-groups"></div>`);
     for (const view of sourceViews) {
-      const groupNode = el<HTMLDivElement>(`
-        <div class="day-source-group">
-          <div class="day-source-heading"><span class="day-source-label"></span><span class="day-source-place"></span></div>
-        </div>
-      `);
-      groupNode.querySelector(".day-source-label")!.textContent = view.label;
-      const place = groupNode.querySelector<HTMLElement>(".day-source-place")!;
-      place.textContent = view.day.place ? loc(view.day.place, view.sourceKey) : "";
-      place.hidden = !place.textContent;
-      if (view.day.summary) {
-        section.classList.add("is-summarized");
-        const summary = el<HTMLDivElement>(`<div class="day-summary"></div>`);
-        summary.textContent = view.day.summary;
-        groupNode.appendChild(summary);
-      }
+      if (!view.day.summary) continue;
+      section.classList.add("is-summarized");
+      const groupNode = el<HTMLDivElement>(`<div class="day-source-group"></div>`);
+      const summary = el<HTMLDivElement>(`<div class="day-summary"></div>`);
+      summary.textContent = view.day.summary;
+      groupNode.appendChild(summary);
       addDayControls(groupNode, view.day, view.sourceId);
       groupsNode.appendChild(groupNode);
     }
-    if (sourceViews.length) header.appendChild(groupsNode);
+    if (groupsNode.childElementCount) header.appendChild(groupsNode);
+    for (const view of sourceViews) {
+      if (!view.day.summary) addDayControls(header, view.day, view.sourceId);
+    }
   } else if (day?.summary) {
     // Marked, not just shown: thirty days in two thousand have been written,
     // and scrolling a month gave no way to tell which without reading.
@@ -504,8 +489,9 @@ function renderDaySection(
     summary.textContent = day.summary;
     header.appendChild(summary);
   }
-  // Only a day `organize` has actually written can be corrected — there is no
-  // record to patch for a day that is still a plain grid.
+  // Only a day `organize` has actually written can be corrected; there is no
+  // record to patch for a day that is still a plain grid. Composite days were
+  // handled per source above so an edit lands in the right source partition.
   if (day && !sourceSeparated) addDayControls(header, day, sourceViews[0]?.sourceId);
   if (excursion) section.classList.add("is-day-out");
   section.appendChild(header);
@@ -529,9 +515,6 @@ function renderDaySection(
         for (const view of sourceViews) {
           if (!view.day.segments.length) continue;
           const sourceBody = el<HTMLDivElement>(`<div class="day-source-body"></div>`);
-          const label = el<HTMLDivElement>(`<div class="day-source-label"></div>`);
-          label.textContent = view.label;
-          sourceBody.appendChild(label);
           sourceBody.appendChild(renderDayBody(view.day, byId, view.sourceKey));
           bodies.appendChild(sourceBody);
         }
@@ -818,6 +801,87 @@ async function showMonth(summary: MonthSummary, index: ArchiveIndexFile): Promis
 }
 
 /**
+ * A small year as one timeline: month headings and plain grids, no day
+ * headings or summaries. Large years keep their month tree in the sidebar.
+ */
+async function showYear(year: string): Promise<void> {
+  const index = cachedIndex;
+  if (!index) return;
+  const summaries = index.months
+    .filter((m) => m.month.startsWith(`${year}-`))
+    .sort((a, b) => a.month.localeCompare(b.month));
+  if (!summaries.length) return;
+  const content = document.getElementById("content")!;
+  cancelLookAhead();
+  releaseSettings();
+  releaseActivity();
+  releaseThumbnails();
+  setTitle(year);
+  content.replaceChildren(loadingNote(ui.common.loading(year)));
+
+  let shards;
+  try {
+    shards = await Promise.all(summaries.map((summary) => loadMonth(summary.month)));
+  } catch (err) {
+    if (err instanceof SignInRequiredError) {
+      if (serverCanFetch() || servedByJobServer()) {
+        content.replaceChildren(loadingNote(ui.app.loadGap));
+        return;
+      }
+      window.dispatchEvent(new CustomEvent("signin-required"));
+      content.replaceChildren(loadingNote(ui.common.signInToLoad(year)));
+      return;
+    }
+    console.error(err);
+    content.replaceChildren(loadingNote(ui.app.failedToLoad((err as Error).message)));
+    return;
+  }
+
+  const allPhotos = shards
+    .flatMap((shard) => Object.values(shard.photos))
+    .sort((a, b) => (a.takenAt ?? "").localeCompare(b.takenAt ?? ""));
+  const totalCount = summaries.reduce((n, summary) => n + summary.photoCount, 0);
+  const frag = document.createDocumentFragment();
+  const heading = el<HTMLDivElement>(`
+    <div class="month-heading year-heading">
+      <div class="heading-title-group">
+        <h1></h1>
+        <span class="heading-meta"></span>
+      </div>
+      <div class="heading-actions"></div>
+    </div>
+  `);
+  heading.querySelector("h1")!.textContent = year;
+  heading.querySelector(".heading-meta")!.textContent =
+    `${ui.common.photos(totalCount)} · ${ui.common.months(summaries.length)}`;
+  frag.appendChild(heading);
+
+  for (const [i, summary] of summaries.entries()) {
+    const shard = shards[i];
+    const monthPhotos = Object.values(shard.photos).sort((a, b) =>
+      (a.takenAt ?? "").localeCompare(b.takenAt ?? ""),
+    );
+    const section = el<HTMLElement>(`<section class="year-month"></section>`);
+    const head = el<HTMLDivElement>(`
+      <div class="year-month-head">
+        <h2 class="year-month-title"></h2>
+        <span class="year-month-count"></span>
+      </div>
+    `);
+    head.querySelector(".year-month-title")!.textContent = formatMonthLabel(summary.month, false);
+    head.querySelector(".year-month-count")!.textContent = ui.common.photos(summary.photoCount);
+    section.appendChild(head);
+    section.appendChild(renderAlbumGrid(monthPhotos, allPhotos));
+    frag.appendChild(section);
+  }
+
+  content.replaceChildren(frag);
+  content.scrollTop = restoreScrollTop ?? 0;
+  restoreScrollTop = null;
+  lookAhead(allPhotos.map((p) => p.id));
+}
+
+/**
  * Which nav groups are expanded, remembered per browser.
  *
  * `null` means nothing has been stored yet, which is not the same as "nothing
@@ -976,11 +1040,16 @@ function renderNav(index: ArchiveIndexFile): void {
 
   for (const year of years) {
     const inYear = months.filter((m) => m.month.startsWith(year));
+    const photoCount = inYear.reduce((n, m) => n + m.photoCount, 0);
+    if (usesYearView(photoCount)) {
+      nav.appendChild(navYearLeaf(year, photoCount));
+      continue;
+    }
     const body = navGroup(
       nav,
       year,
       year,
-      inYear.reduce((n, m) => n + m.photoCount, 0),
+      photoCount,
       open,
     );
 
@@ -1106,7 +1175,31 @@ function renderNavTools(index: ArchiveIndexFile): void {
 
 /** The selected row can now be in either container, so clear across both. */
 function clearActive(): void {
-  document.querySelectorAll(".month-link.active").forEach((n) => n.classList.remove("active"));
+  document.querySelectorAll(".month-link.active, .nav-year-leaf.active").forEach((n) => n.classList.remove("active"));
+}
+
+/** A small year is one destination, not an expandable group of months. */
+function navYearLeaf(year: string, photoCount: number): HTMLButtonElement {
+  const row = el<HTMLButtonElement>(`
+    <button class="nav-year nav-year-leaf" type="button">
+      ${icon(GROUP_ICON.calendar, 0, "nav-year-icon")}
+      <span class="nav-year-name"></span>
+      <span class="nav-year-count"></span>
+      ${icon("twisty", 12, "nav-year-twisty")}
+    </button>
+  `);
+  row.querySelector(".nav-year-name")!.textContent = year;
+  row.querySelector(".nav-year-count")!.textContent = num(photoCount);
+  row.dataset.pinKind = "year";
+  row.dataset.pinId = year;
+  row.addEventListener("click", () => {
+    closeSidebarIfOverlay();
+    clearActive();
+    row.classList.add("active");
+    enter(`#year/${encodeURIComponent(year)}`);
+    void showYear(year);
+  });
+  return row;
 }
 
 /**
@@ -1277,7 +1370,7 @@ const SCROLL_KEY = "view-scroll";
 
 /** Where the reader is: a nav row, or one of the two tool pages below the list. */
 type View =
-  | { kind: "trip" | "month"; id: string }
+  | { kind: "trip" | "month" | "year"; id: string }
   | { kind: "settings" }
   | { kind: "generate" }
   | { kind: "activity" }
@@ -1295,8 +1388,8 @@ function viewFromHash(): View | null {
   // Search moved onto the home page; an old #search link lands there.
   if (hash === "#search") return { kind: "home" };
   if (hash === "#home") return { kind: "home" };
-  const match = /^#(trip|month)\/(.+)$/.exec(hash);
-  return match ? { kind: match[1] as "trip" | "month", id: decodeURIComponent(match[2]) } : null;
+  const match = /^#(trip|month|year)\/(.+)$/.exec(hash);
+  return match ? { kind: match[1] as "trip" | "month" | "year", id: decodeURIComponent(match[2]) } : null;
 }
 
 /** The nav element that opens a view — a row, or a tool button. */
@@ -1306,6 +1399,11 @@ function rowFor(view: View | null): HTMLElement | null {
   if (view.kind === "generate") return document.getElementById("nav-generate");
   if (view.kind === "activity") return document.getElementById("nav-activity");
   if (view.kind === "home") return document.getElementById("nav-home");
+  if (view.kind === "year") {
+    return document.querySelector<HTMLElement>(
+      `#month-nav .nav-year-leaf[data-pin-kind="year"][data-pin-id="${CSS.escape(view.id)}"]`,
+    );
+  }
   return document.querySelector<HTMLElement>(
     `#month-nav .month-link[data-pin-kind="${view.kind}"][data-pin-id="${CSS.escape(view.id)}"]`,
   );
@@ -1350,7 +1448,7 @@ let scrollSaveTimer = 0;
 
 function saveScroll(): void {
   const content = document.getElementById("content");
-  if (!content || !/^#(trip|month)\//.test(currentHash)) return;
+  if (!content || !/^#(trip|month|year)\//.test(currentHash)) return;
   try {
     const map = scrollMap();
     map[currentHash] = content.scrollTop;
@@ -1441,7 +1539,9 @@ function watchNavigation(content: HTMLElement): void {
     if (hash === currentHash) return;
     const view = viewFromHash();
     const row = rowFor(view);
-    if (row && (view?.kind === "trip" || view?.kind === "month")) restoreScrollTop = storedScroll(hash);
+    if (row && (view?.kind === "trip" || view?.kind === "month" || view?.kind === "year")) {
+      restoreScrollTop = storedScroll(hash);
+    }
     reopen(row ?? defaultRow());
   });
 }
@@ -1455,7 +1555,7 @@ function watchNavigation(content: HTMLElement): void {
  * far, so the *selection* could be read either side; the scroll offset cannot.
  */
 export function captureView(): void {
-  const active = document.querySelector<HTMLElement>(".month-link.active");
+  const active = document.querySelector<HTMLElement>(".month-link.active, .nav-year-leaf.active");
   wantedView = active?.dataset.pinKind
     ? { kind: active.dataset.pinKind, id: active.dataset.pinId ?? "" }
     : null;
@@ -1499,7 +1599,7 @@ export function renderAlbum(index: ArchiveIndexFile): void {
   // than on position: a rebuilt nav can reorder, and reopening whatever now
   // sits in that slot is not the same thing as staying put.
   const view: View | null = captured
-    ? { kind: captured.kind as "trip" | "month", id: captured.id }
+    ? { kind: captured.kind as "trip" | "month" | "year", id: captured.id }
     : viewFromHash();
 
   if (view?.kind === "generate") {
@@ -1515,7 +1615,7 @@ export function renderAlbum(index: ArchiveIndexFile): void {
     // A stale hash (a trip since renamed) falls through to the default, and an
     // offset captured for the missing view means nothing there.
     restoreScrollTop = null;
-  } else if (!captured && (view?.kind === "trip" || view?.kind === "month")) {
+  } else if (!captured && (view?.kind === "trip" || view?.kind === "month" || view?.kind === "year")) {
     restoreScrollTop = storedScroll(splitPhoto(location.hash).view);
   }
   reopen(row ?? defaultRow());

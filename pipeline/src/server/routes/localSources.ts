@@ -4,6 +4,7 @@ import {
   removeSource,
   readRegistry,
   registerSource,
+  renameSource,
   resolveSource,
   type LocalSourceError,
   type RegistrationInput,
@@ -93,6 +94,39 @@ export const localSourceRoutes = (ctx: RouteContext): Route[] => {
           await removeSource(body.sourceId);
           invalidateLocalMediaCache();
           return json(res, 200, { ok: true, sourceId: body.sourceId });
+        } catch (error) {
+          const sourceError = error as LocalSourceError;
+          if (sourceError.name !== "LocalSourceError") throw error;
+          return json(res, sourceError.code === "unknown-source" ? 404 : 400, { error: sourceError.message, code: sourceError.code });
+        }
+      },
+    ],
+    [
+      /^\/sources\/local\/rename$/,
+      "POST",
+      async (req, res) => {
+        if (localOnly(req, res)) return;
+        const body = await readJsonBody<{ sourceId?: unknown; label?: unknown; volumeRoots?: unknown }>(req);
+        if (typeof body.sourceId !== "string" || !isSourceId(body.sourceId)) {
+          return json(res, 400, { error: "sourceId is required and must be valid" });
+        }
+        if (typeof body.label !== "string") {
+          return json(res, 400, { error: "label is required" });
+        }
+        const registry = await readRegistry();
+        const source = registry.sources.find((entry) => entry.sourceId === body.sourceId);
+        if (!source) return json(res, 404, { error: "Unknown local photo source" });
+        const volumeRoots = body.volumeRoots === undefined ? [] : rootsFromBody(body.volumeRoots);
+        if (!volumeRoots) return json(res, 400, { error: "volumeRoots must contain at most 64 absolute paths" });
+        // Use the verified last-mount hint only. Renaming must stay quick and
+        // must not walk unrelated volumes; an offline source keeps its old
+        // marker label while the registry name changes now.
+        const resolved = await resolveSource(source, { volumeRoots });
+        const markerDir = resolved.status === "online" ? resolved.absoluteDir : null;
+        try {
+          const updated = await renameSource(body.sourceId, body.label, markerDir);
+          invalidateLocalMediaCache();
+          return json(res, 200, updated);
         } catch (error) {
           const sourceError = error as LocalSourceError;
           if (sourceError.name !== "LocalSourceError") throw error;

@@ -1,5 +1,5 @@
 import type { DayRecord, DaySegment, Highlight, PhotoRecord } from "@travel-archive/shared";
-import { appendPhotoSourceBadge, el, lazyImg, transcript, transcriptOriginal } from "./photoUi";
+import { el, lazyImg, transcript, transcriptOriginal } from "./photoUi";
 import { openCard, openPhoto } from "./viewer";
 import { anchorFor } from "./tripMap";
 import { addStopControls, isRetimable } from "./dayEdit";
@@ -118,7 +118,6 @@ function renderGrid(photos: PhotoRecord[]): HTMLElement {
     imgs.push(img);
     const cell = el<HTMLDivElement>(`<div class="grid-cell"></div>`);
     cell.appendChild(img);
-    appendPhotoSourceBadge(cell, photo);
     grid.appendChild(cell);
   }
   return grid;
