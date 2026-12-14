@@ -37,6 +37,9 @@ export type ThumbSize = "medium" | "large" | "full";
 
 const SIZES: ThumbSize[] = ["medium", "large", "full"];
 
+/** Requested resize widths; cache invalidation and route validation share this ladder. */
+export const THUMB_WIDTH_LADDER = [160, 240, 320, 480, 640, 800, 960, 1280, 1920, 2560, 3200, 4096] as const;
+
 /**
  * Disk is cheap in a way a browser origin's quota is not, so this is far larger
  * than the 400MB the IndexedDB cache allowed. At ~73KB a `large` thumbnail it
@@ -115,6 +118,26 @@ export async function writeThumb(size: ThumbSize, itemId: string, bytes: Buffer,
     writesSinceCheck = 0;
     void (async () => evictIfNeeded(await protectedProvider?.()))().catch(() => {});
   }
+}
+
+/** Removes every cached rendition for an item whose source bytes changed. */
+export async function invalidateThumbs(itemId: string): Promise<number> {
+  const paths = SIZES.flatMap((size) => [
+    fileFor(size, itemId),
+    ...THUMB_WIDTH_LADDER.map((width) => fileFor(size, itemId, width)),
+  ]);
+  const removed = await Promise.all(
+    paths.map(async (path) => {
+      try {
+        await unlink(path);
+        return 1;
+      } catch {
+        return 0;
+      }
+    }),
+  );
+  invalidateCacheStats();
+  return removed.reduce<number>((sum, count) => sum + count, 0);
 }
 
 /** Byte size of a cached thumbnail, or null when it is not cached. */

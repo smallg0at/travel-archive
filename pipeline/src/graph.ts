@@ -1,5 +1,5 @@
 import type { DateSource, GeoPoint } from "@travel-archive/shared";
-import { isNetworkError, parseDateFromFileName } from "./util.js";
+import { isNetworkError, resolveCaptureTime } from "./util.js";
 import { getAccessToken } from "./auth.js";
 import { BOX, renderImageThumbnail, renderVideoPoster } from "./localThumb.js";
 
@@ -322,53 +322,6 @@ function coordsOf(item: DriveItem): GeoPoint | null {
 }
 
 /**
- * Capture time, best effort, in descending order of trustworthiness:
- *  1. `photo.takenDateTime` — real EXIF, present on actual camera photos.
- *  2. The filename — screenshots and messaging-app saves usually have no
- *     EXIF at all but do encode the date (`Screenshot_20250412_143022.png`),
- *     and for a library that's "a big mix of screenshots, photos everyday"
- *     that covers a large slice of it.
- *  3. `fileSystemInfo.createdDateTime` — preserved from the source device
- *     when OneDrive has it, but degrades to the upload time for anything
- *     copied in, so it's the last resort rather than a peer of the others.
- */
-function takenAtOf(item: DriveItem): { takenAt: string | null; dateSource: DateSource; timeSuspect: boolean } {
-  const fromName = parseDateFromFileName(item.name);
-  const exif = item.photo?.takenDateTime ?? null;
-
-  // Both EXIF and the filename are stamped by the camera at capture and never
-  // change afterwards, so when they disagree by more than an hour something
-  // has rewritten one of them — which is exactly the phone-sync drift that
-  // shifts times by a few hours. The date is still usable (the day is usually
-  // right), but nothing downstream should treat the clock time as precise.
-  let timeSuspect = false;
-  if (exif && fromName) {
-    const driftMs = Math.abs(Date.parse(exif) - Date.parse(fromName.iso));
-    timeSuspect = Number.isFinite(driftMs) && driftMs > 60 * 60 * 1000;
-  }
-
-  if (exif) return { takenAt: exif, dateSource: "exif", timeSuspect };
-  // A filename with a date but no clock time gives a midnight nobody measured.
-  // Left unflagged it reads as a precise time — it renders as "01:00" to a
-  // UTC+1 viewer, and stops.ts opens the day with a stop that never happened.
-  // The day is still right, which is what the album files on.
-  if (fromName) {
-    return {
-      takenAt: fromName.iso,
-      dateSource: fromName.hasTime ? "filename" : "filename-date",
-      timeSuspect: timeSuspect || !fromName.hasTime,
-    };
-  }
-
-  // Last resort, and the one sync actually rewrites: a filesystem timestamp
-  // reflects when OneDrive last wrote the file, not when the photo was taken.
-  const fs = item.fileSystemInfo?.createdDateTime ?? null;
-  if (fs) return { takenAt: fs, dateSource: "filesystem", timeSuspect: true };
-
-  return { takenAt: null, dateSource: "none", timeSuspect: false };
-}
-
-/**
  * Every image or video in one folder. Pages are fully drained before recursing
  * so a paginated month never gets interleaved with its siblings. Anything that
  * is neither `image/*` nor `video/*` is skipped.
@@ -395,7 +348,7 @@ export async function listPhotosInFolder(token: string, folderPath: string, recu
       id: item.id,
       name: item.name,
       path: itemPath,
-      ...takenAtOf(item),
+      ...resolveCaptureTime(item.name, item.photo?.takenDateTime ?? null, item.fileSystemInfo?.createdDateTime ?? null),
       width: item.image?.width ?? item.video?.width ?? null,
       height: item.image?.height ?? item.video?.height ?? null,
       bytes: item.size ?? 0,

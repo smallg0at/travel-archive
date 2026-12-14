@@ -132,6 +132,36 @@ describe("POSTs that only read", () => {
   });
 });
 
+describe("local media ids stay out of remote thumbnail jobs", () => {
+  it("does not warm a local id through Graph or spend the remote thumbnail budget", async () => {
+    let spent = 0;
+    const limited = { ...ctx, thumbLimiter: { take: () => (spent++, true) } } as unknown as RouteContext;
+    const routes = syncRoutes(limited);
+    const [pattern, , handler] = route(routes, "/thumb/warm", "POST");
+    const target = postReq(REMOTE, "/thumb/warm", { size: "large", ids: ["local:local-abcdefgh:2025/photo.jpg"] });
+    const r = res();
+    await handler(target, r.response, pattern.exec("/thumb/warm")?.slice(1) ?? [], limited);
+
+    expect(r.status()).toBe(202);
+    expect(JSON.parse(r.body())).toMatchObject({ requested: 0, ignoredLocal: 1 });
+    expect(spent).toBe(0);
+  });
+
+  it("does not reveal local thumbnail cache sizes to a remote reader", async () => {
+    const routes = syncRoutes(ctx);
+    const [pattern, , handler] = route(routes, "/thumb/sizes", "POST");
+    const target = postReq(REMOTE, "/thumb/sizes", {
+      size: "large",
+      ids: ["local:local-abcdefgh:2025/photo.jpg"],
+    });
+    const r = res();
+    await handler(target, r.response, pattern.exec("/thumb/sizes")?.slice(1) ?? [], ctx);
+
+    expect(r.status()).toBe(200);
+    expect(JSON.parse(r.body()).sizes).toEqual({});
+  });
+});
+
 describe("a shard read from the network", () => {
   const photo = (over: Record<string, unknown>) =>
     ({

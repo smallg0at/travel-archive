@@ -22,6 +22,7 @@ import { settingsRoutes } from "./server/routes/settings.js";
 import { archiveRoutes } from "./server/routes/archive.js";
 import { syncRoutes } from "./server/routes/sync.js";
 import { jobRoutes } from "./server/routes/jobs.js";
+import { localSourceRoutes } from "./server/routes/localSources.js";
 import { tripRoutes } from "./server/routes/trips.js";
 import { contentRoutes } from "./server/routes/content.js";
 import { handOver, type RestartHost } from "./server/restart.js";
@@ -329,6 +330,7 @@ const routeContext: RouteContext = {
 const routes: Route[] = [
   ...systemRoutes(routeContext),
   ...settingsRoutes(routeContext),
+  ...localSourceRoutes(routeContext),
   ...archiveRoutes(routeContext),
   ...syncRoutes(routeContext),
   ...jobRoutes(routeContext),

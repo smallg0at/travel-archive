@@ -3,6 +3,7 @@ import { loadAllShards, saveSearchIndex } from "../archiveStore.js";
 import { mayBeAnalyzed } from "../screenshots.js";
 import { withheldFromSummaries } from "../sensitive.js";
 import type { ProgressFn } from "./analyze.js";
+import { SEARCH_SCHEMA } from "../searchSchema.js";
 
 /**
  * The searchable text of the whole archive, in one file.
@@ -27,7 +28,7 @@ import type { ProgressFn } from "./analyze.js";
  * missing fourth element reads as no tags) so an old index still searches; it
  * just has no chips to show until the next `organize` rebuilds it.
  */
-export const SEARCH_SCHEMA = 2;
+export { SEARCH_SCHEMA } from "../searchSchema.js";
 
 /** Text is stored lowercased: every query lowercases too, so neither side does it per keystroke. */
 const clean = (parts: (string | null | undefined)[]): string =>

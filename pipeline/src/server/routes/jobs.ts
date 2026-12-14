@@ -2,13 +2,19 @@
  * Starting, watching and cancelling pipeline work.
  */
 
+import { isAbsolute } from "node:path";
 import { planAnalyze, runAnalyze } from "../../jobs/analyze.js";
 import { autoSubmitStatus, collectAnalyzeBatches, listAnalyzeBatches, stopAutoSubmit, submitAnalyzeBatch } from "../../jobs/analyzeBatch.js";
+import { planLocalAnalyze, runLocalAnalyze } from "../../jobs/localAnalyze.js";
+import { runLocalScan } from "../../jobs/localScan.js";
 import { planOrganize, runOrganize } from "../../jobs/organize.js";
 import { resolveRange, runScan, type ScanMode } from "../../jobs/scan.js";
 import { runScreenCaptions } from "../../jobs/screenCaptions.js";
 import { parseTranslateOptions, planTranslate, runTranslate } from "../../jobs/translate.js";
 import { runTrip } from "../../jobs/trip.js";
+import { isSourceId, markFullScan, readRegistry, recordMount, resolveSource } from "../../localSources.js";
+import { invalidateLocalMediaCache } from "../../localMedia.js";
+import { enumerateVolumeRoots } from "../../localVolumes.js";
 import { json, readJsonBody, refuseIfBusy, type Route } from "../http.js";
 import * as jobs from "../jobs.js";
 import { streamJob } from "../jobStream.js";
@@ -61,6 +67,165 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
       // the deletion rule it interacts with, rather than in the page.
       const range = await resolveRange(body.mode ?? "full", { from: body.from ?? null, to: body.to ?? null });
       json(res, 202, jobs.start({ kind: "scan", run: (onProgress, signal) => runScan(range, onProgress, signal) }));
+    },
+  ],
+  [
+    /^\/jobs\/local-scan$/,
+    "POST",
+    async (req, res) => {
+      if (remote(req, res)) return;
+      if (refuseIfBusy(res)) return;
+      const body = await readJsonBody<{ sourceId?: unknown; volumeRoots?: unknown }>(req);
+      if (typeof body.sourceId !== "string" || !isSourceId(body.sourceId)) {
+        return json(res, 400, { error: "sourceId is required and must be valid" });
+      }
+
+      const volumeRoots = body.volumeRoots === undefined ? await enumerateVolumeRoots() : body.volumeRoots;
+      if (
+        !Array.isArray(volumeRoots) ||
+        volumeRoots.length > 64 ||
+        !volumeRoots.every((root) => typeof root === "string" && isAbsolute(root))
+      ) {
+        return json(res, 400, { error: "volumeRoots must contain at most 64 absolute paths" });
+      }
+
+      const registry = await readRegistry();
+      const source = registry.sources.find((entry) => entry.sourceId === body.sourceId);
+      if (!source) return json(res, 404, { error: "Unknown local photo source" });
+      const resolved = await resolveSource(source, { volumeRoots });
+      if (resolved.status !== "online") {
+        return json(res, 409, {
+          error: "Local photo source is not available",
+          status: resolved.status,
+          reason: resolved.reason,
+          detail: resolved.detail,
+        });
+      }
+
+      await recordMount(source.sourceId, resolved.volumeRoot);
+      invalidateLocalMediaCache();
+      const ignored = source.ignore.map((path) => (process.platform === "win32" ? path.toLowerCase() : path));
+      const matchesIgnore = (relativePath: string): boolean => {
+        const path = process.platform === "win32" ? relativePath.toLowerCase() : relativePath;
+        return ignored.some((entry) => path === entry || path.startsWith(`${entry}/`));
+      };
+
+      const job = jobs.start({
+        kind: "scan",
+        run: async (onProgress, signal) => {
+          const outcome = await runLocalScan(
+            {
+              sourceId: source.sourceId,
+              label: source.label,
+              rootPath: resolved.absoluteDir,
+              ignore: matchesIgnore,
+            },
+            onProgress,
+            signal,
+          );
+          if (outcome.complete && !signal.aborted) await markFullScan(source.sourceId);
+          return outcome.result;
+        },
+      });
+      return json(res, 202, job);
+    },
+  ],
+  [
+    /^\/jobs\/local-analyze\/plan$/,
+    "POST",
+    async (req, res) => {
+      if (remote(req, res)) return;
+      const body = await readJsonBody<{ sourceId?: unknown; from?: unknown; to?: unknown; limit?: unknown }>(req);
+      if (typeof body.sourceId !== "string" || !isSourceId(body.sourceId)) {
+        return json(res, 400, { error: "sourceId is required and must be valid" });
+      }
+      if (
+        (body.from !== undefined && body.from !== null && typeof body.from !== "string") ||
+        (body.to !== undefined && body.to !== null && typeof body.to !== "string") ||
+        (body.limit !== undefined && (!Number.isInteger(body.limit) || (body.limit as number) < 0))
+      ) {
+        return json(res, 400, { error: "from/to must be strings and limit must be a non-negative integer" });
+      }
+      const registry = await readRegistry();
+      if (!registry.sources.some((source) => source.sourceId === body.sourceId)) {
+        return json(res, 404, { error: "Unknown local photo source" });
+      }
+      return json(
+        res,
+        200,
+        await planLocalAnalyze({
+          sourceId: body.sourceId,
+          from: (body.from as string | null | undefined) ?? null,
+          to: (body.to as string | null | undefined) ?? null,
+          limit: (body.limit as number | undefined) ?? Number.MAX_SAFE_INTEGER,
+        }),
+      );
+    },
+  ],
+  [
+    /^\/jobs\/local-analyze$/,
+    "POST",
+    async (req, res) => {
+      if (remote(req, res)) return;
+      if (refuseIfBusy(res)) return;
+      const body = await readJsonBody<{
+        sourceId?: unknown;
+        from?: unknown;
+        to?: unknown;
+        limit?: unknown;
+        volumeRoots?: unknown;
+        confirmExternalAi?: unknown;
+      }>(req);
+      if (body.confirmExternalAi !== true) {
+        return json(res, 428, {
+          error: "Confirmation required",
+          detail: "Local analysis sends rendered image data to the configured AI provider.",
+        });
+      }
+      if (typeof body.sourceId !== "string" || !isSourceId(body.sourceId)) {
+        return json(res, 400, { error: "sourceId is required and must be valid" });
+      }
+      if (
+        (body.from !== undefined && body.from !== null && typeof body.from !== "string") ||
+        (body.to !== undefined && body.to !== null && typeof body.to !== "string") ||
+        (body.limit !== undefined && (!Number.isInteger(body.limit) || (body.limit as number) < 0))
+      ) {
+        return json(res, 400, { error: "from/to must be strings and limit must be a non-negative integer" });
+      }
+      const registry = await readRegistry();
+      const source = registry.sources.find((entry) => entry.sourceId === body.sourceId);
+      if (!source) return json(res, 404, { error: "Unknown local photo source" });
+      const volumeRoots =
+        body.volumeRoots === undefined ? await enumerateVolumeRoots() : body.volumeRoots;
+      if (
+        !Array.isArray(volumeRoots) ||
+        volumeRoots.length > 64 ||
+        !volumeRoots.every((root) => typeof root === "string" && isAbsolute(root))
+      ) {
+        return json(res, 400, { error: "volumeRoots must contain at most 64 absolute paths" });
+      }
+      const resolved = await resolveSource(source, { volumeRoots });
+      if (resolved.status !== "online") {
+        return json(res, 409, {
+          error: "Local photo source is not available",
+          status: resolved.status,
+          reason: resolved.reason,
+          detail: resolved.detail,
+        });
+      }
+      await recordMount(source.sourceId, resolved.volumeRoot);
+      invalidateLocalMediaCache();
+      const opts = {
+        sourceId: source.sourceId,
+        from: (body.from as string | null | undefined) ?? null,
+        to: (body.to as string | null | undefined) ?? null,
+        limit: (body.limit as number | undefined) ?? Number.MAX_SAFE_INTEGER,
+      };
+      return json(
+        res,
+        202,
+        jobs.start({ kind: "analyze", run: (onProgress, signal) => runLocalAnalyze(opts, onProgress, signal) }),
+      );
     },
   ],
 

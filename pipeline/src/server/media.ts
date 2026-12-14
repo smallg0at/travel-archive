@@ -12,7 +12,7 @@ import sharp from "sharp";
 import { getCachedAccessToken } from "../auth.js";
 import { downloadPhotoBuffer, downloadThumbnailBuffer, GraphError } from "../graph.js";
 import { dataFile } from "../paths.js";
-import { readThumb, thumbSize, writeThumb, type ThumbSize } from "../thumbStore.js";
+import { readThumb, THUMB_WIDTH_LADDER, thumbSize, writeThumb, type ThumbSize } from "../thumbStore.js";
 
 /** The sizes the cache holds — re-exported so routes can name one. */
 export type { ThumbSize };
@@ -226,7 +226,7 @@ export function imageType(bytes: Buffer): string {
  */
 export const MIN_WIDTH = 160;
 export const MAX_WIDTH = 4096;
-export const WIDTH_LADDER: readonly number[] = [160, 240, 320, 480, 640, 800, 960, 1280, 1920, 2560, 3200, 4096];
+export const WIDTH_LADDER: readonly number[] = THUMB_WIDTH_LADDER;
 
 /**
  * What `?w=` asked for, including the ways it can be wrong.

@@ -1,3 +1,4 @@
+import type { DateSource } from "@travel-archive/shared";
 import type { ImageMediaType } from "./providers/types.js";
 
 const MEDIA_TYPE_BY_EXT: Record<string, ImageMediaType> = {
@@ -19,6 +20,39 @@ export function dayKey(iso: string | null): string {
 
 export function monthKey(iso: string | null): string | null {
   return iso ? iso.slice(0, 7) : null;
+}
+
+export interface CaptureTime {
+  takenAt: string | null;
+  dateSource: DateSource;
+  timeSuspect: boolean;
+}
+
+/**
+ * Resolves capture time with the same precedence for Graph and local files:
+ * EXIF, filename, then filesystem creation time.
+ */
+export function resolveCaptureTime(fileName: string, exif: string | null, fileCreatedAt: string | null): CaptureTime {
+  const fromName = parseDateFromFileName(fileName);
+
+  // Both EXIF and the filename are stamped by the camera and should agree
+  // closely. A large drift keeps the date but marks the clock as unreliable.
+  let timeSuspect = false;
+  if (exif && fromName) {
+    const driftMs = Math.abs(Date.parse(exif) - Date.parse(fromName.iso));
+    timeSuspect = Number.isFinite(driftMs) && driftMs > 60 * 60 * 1000;
+  }
+
+  if (exif) return { takenAt: exif, dateSource: "exif", timeSuspect };
+  if (fromName) {
+    return {
+      takenAt: fromName.iso,
+      dateSource: fromName.hasTime ? "filename" : "filename-date",
+      timeSuspect: timeSuspect || !fromName.hasTime,
+    };
+  }
+  if (fileCreatedAt) return { takenAt: fileCreatedAt, dateSource: "filesystem", timeSuspect: true };
+  return { takenAt: null, dateSource: "none", timeSuspect: false };
 }
 
 export function sameIds(a: string[], b: string[]): boolean {

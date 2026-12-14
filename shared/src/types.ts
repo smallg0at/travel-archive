@@ -132,10 +132,17 @@ export interface VideoMeta {
   fourCC: string | null;
 }
 
+/** Where a photo's media bytes live. Missing means an existing OneDrive record. */
+export type PhotoSourceRef =
+  | { kind: "onedrive" }
+  | { kind: "local"; sourceId: string; relativePath: string; fingerprint: string };
+
 export interface PhotoRecord {
   id: string;
   fileName: string;
   oneDrivePath: string;
+  /** Omitted on existing records for backward compatibility. */
+  source?: PhotoSourceRef;
 
   /**
    * Which shard this record lives in ("2025-04"). Derived from `takenAt`

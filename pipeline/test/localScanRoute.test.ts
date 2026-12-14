@@ -1,0 +1,148 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readRegistry, registerSource } from "../src/localSources.js";
+import type { RouteContext } from "../src/server/routes/context.js";
+import type { Route } from "../src/server/http.js";
+import type { JobRecord } from "@travel-archive/shared";
+
+const LOCAL = "127.0.0.1";
+const REMOTE = "192.168.1.40";
+const dirs: string[] = [];
+const previousHome = process.env.ARCHIVE_HOME;
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+function response() {
+  let status = 0;
+  let body = "";
+  const res = {
+    setHeader: () => undefined,
+    writeHead: (code: number) => {
+      status = code;
+    },
+    end: (chunk?: unknown) => {
+      body = typeof chunk === "string" ? chunk : String(chunk ?? "");
+    },
+  } as unknown as ServerResponse;
+  return { res, status: () => status, body: () => body };
+}
+
+function postRequest(path: string, remoteAddress: string, data: unknown): IncomingMessage {
+  const body = Buffer.from(JSON.stringify(data));
+  return {
+    method: "POST",
+    url: path,
+    headers: { "content-type": "application/json" },
+    socket: { remoteAddress },
+    async *[Symbol.asyncIterator]() {
+      yield body;
+    },
+  } as unknown as IncomingMessage;
+}
+
+function routes(jobRoutes: (ctx: RouteContext) => Route[]): Route[] {
+  const ctx = {
+    access: { isLocal: (req: IncomingMessage) => req.socket.remoteAddress === LOCAL },
+    checkBatchesAfter: () => undefined,
+  } as unknown as RouteContext;
+  return jobRoutes(ctx);
+}
+
+function route(all: Route[], path: string): Route {
+  const found = all.find(([pattern, method]) => method === "POST" && pattern.test(path));
+  if (!found) throw new Error(`No route for POST ${path}`);
+  return found;
+}
+
+async function call(all: Route[], path: string, who: string, data: unknown) {
+  const [pattern, , handler] = route(all, path);
+  const req = postRequest(path, who, data);
+  const result = response();
+  await handler(req, result.res, pattern.exec(path)?.slice(1) ?? [], {} as RouteContext);
+  return { status: result.status(), body: result.body() };
+}
+
+function waitForTerminal(id: string, api: typeof import("../src/server/jobs.js")): Promise<JobRecord> {
+  return new Promise((resolve, reject) => {
+    const done = (job: JobRecord) => {
+      if (job.status === "running" || job.status === "queued") return;
+      stop();
+      if (job.status === "failed") reject(new Error(job.error ?? "local scan failed"));
+      else resolve(job);
+    };
+    const stop = api.subscribe(id, done);
+    const current = api.getJob(id);
+    if (current) done(current);
+  });
+}
+
+afterEach(async () => {
+  if (previousHome === undefined) delete process.env.ARCHIVE_HOME;
+  else process.env.ARCHIVE_HOME = previousHome;
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+describe("POST /jobs/local-scan", () => {
+  it("is loopback-only and runs only after an explicit request", async () => {
+    const home = await tempDir("local-scan-job-home-");
+    const volume = await tempDir("local-scan-job-volume-");
+    process.env.ARCHIVE_HOME = home;
+    // Import the job registry only after ARCHIVE_HOME points at this fixture.
+    // Its bookkeeping directory is otherwise captured at module evaluation.
+    const [{ jobRoutes }, jobsApi] = await Promise.all([
+      import("../src/server/routes/jobs.js"),
+      import("../src/server/jobs.js"),
+    ]);
+    const all = routes(jobRoutes);
+    const photoDir = join(volume, "photos");
+    await mkdir(photoDir);
+    await writeFile(join(photoDir, "IMG_20250412_143022.jpg"), "fixture image bytes");
+    const source = await registerSource({
+      volumeRoot: volume,
+      relativeDir: "photos",
+      label: "Fixture source",
+    });
+
+    // Nothing scans while the source is merely registered.
+    expect(existsSync(join(home, "data", "local", "photos", "2025-04.json"))).toBe(false);
+
+    const denied = await call(all, "/jobs/local-scan", REMOTE, {
+      sourceId: source.sourceId,
+      volumeRoots: [volume],
+    });
+    expect(denied.status).toBe(403);
+    expect(existsSync(join(home, "data", "local", "photos", "2025-04.json"))).toBe(false);
+
+    const accepted = await call(all, "/jobs/local-scan", LOCAL, {
+      sourceId: source.sourceId,
+      volumeRoots: [volume],
+    });
+    expect(accepted.status).toBe(202);
+    const started = JSON.parse(accepted.body) as { id: string };
+    const finished = await waitForTerminal(started.id, jobsApi);
+
+    expect(finished?.status).toBe("done");
+    expect(finished?.result?.indexed).toBe(1);
+    expect(existsSync(join(home, "data", "local", "photos", "2025-04.json"))).toBe(true);
+    expect(existsSync(join(home, "data", "photos", "2025-04.json"))).toBe(false);
+    expect((await readRegistry()).sources[0].lastFullScanAt).toBeTruthy();
+
+    const plan = await call(all, "/jobs/local-analyze/plan", LOCAL, { sourceId: source.sourceId });
+    expect(plan.status).toBe(200);
+    expect(JSON.parse(plan.body).total).toBe(1);
+    const unconfirmed = await call(all, "/jobs/local-analyze", LOCAL, {
+      sourceId: source.sourceId,
+      confirmExternalAi: false,
+    });
+    expect(unconfirmed.status).toBe(428);
+    expect(unconfirmed.body).toContain("configured AI provider");
+  });
+});

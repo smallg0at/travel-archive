@@ -55,8 +55,8 @@ import { mayBeAnalyzed } from "../screenshots.js";
  * low resolution (gemini.ts, `CAPTION_RESOLUTION`) it measured 628 across 24
  * photos, rounded up here.
  */
-const TOKENS_IN_PER_PHOTO = 640;
-const TOKENS_OUT_PER_PHOTO = 250;
+export const TOKENS_IN_PER_PHOTO = 640;
+export const TOKENS_OUT_PER_PHOTO = 250;
 
 export interface AnalyzeOptions {
   from: string | null;

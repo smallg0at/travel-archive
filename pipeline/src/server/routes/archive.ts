@@ -3,10 +3,17 @@
  * a thumbnail or a video.
  */
 
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { getCachedAccessToken } from "../../auth.js";
 import { GraphError, fetchItemDownloadUrl } from "../../graph.js";
+import { BOX, renderImageThumbnail, renderVideoPoster } from "../../localThumb.js";
+import { invalidateLocalMediaCache, parseLocalPhotoId, resolveLocalPhotoFile } from "../../localMedia.js";
+import { localMediaKind, localMediaMimeType } from "../../localMediaTypes.js";
+import { parseByteRange } from "../byteRange.js";
 import { SCREEN_CAPTIONS_FILE } from "../../screenCaptions.js";
-import { readThumb } from "../../thumbStore.js";
+import { readThumb, writeThumb } from "../../thumbStore.js";
+import { loadLocalIndex, loadLocalSearchIndex, loadLocalShard } from "../../localArchiveStore.js";
 import { decodeSegment, json, sendJsonText, type Route } from "../http.js";
 import {
   cachedResized,
@@ -27,6 +34,32 @@ import type { RouteContext } from "./context.js";
 
 /** The routes, in the order they were written; the dispatcher keeps looking after a method mismatch. */
 export const archiveRoutes = (ctx: RouteContext): Route[] => [
+  [
+    /^\/archive\/local\/index$/,
+    "GET",
+    async (req, res) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      return json(res, 200, await loadLocalIndex());
+    },
+  ],
+  [
+    /^\/archive\/local\/search$/,
+    "GET",
+    async (req, res) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      const file = await loadLocalSearchIndex();
+      if (!file) return json(res, 404, { error: "No local search index" });
+      return json(res, 200, file);
+    },
+  ],
+  [
+    /^\/archive\/local\/shard\/(\d{4}-\d{2})$/,
+    "GET",
+    async (req, res, [month]) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      return json(res, 200, await loadLocalShard(month));
+    },
+  ],
   /**
    * The archive metadata, from the local mirror.
    *
@@ -171,6 +204,12 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
     async (req, res, [size, encodedId]) => {
       const itemId = decodeSegment(encodedId);
       if (!itemId) return json(res, 404, { error: "No such photo" });
+      const localId = parseLocalPhotoId(itemId);
+      if (localId.kind !== "not-local" && !ctx.access.isLocal(req)) return json(res, 404, { error: "No such photo" });
+      if (localId.kind === "invalid") return json(res, 404, { error: "No such photo" });
+      if (localId.kind === "local" && size === "full" && localMediaKind(localId.relativePath) === "video") {
+        return json(res, 404, { error: "Use the video route for local video" });
+      }
 
       /**
        * A bad `?w=` is refused, not ignored.
@@ -189,7 +228,11 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
       }
       const requestedWidth = want.kind === "width" ? want.width : null;
 
-      const sendImage = (bytes: Buffer, actualWidth?: number) => {
+      const sendImage = (
+        bytes: Buffer,
+        actualWidth?: number,
+        opts: { cacheControl?: string; contentType?: string } = {},
+      ) => {
         if (actualWidth !== undefined) {
           // What the file actually is, which is not always what was asked for:
           // nothing is enlarged, so a 1920 request on an 800px source answers
@@ -202,7 +245,7 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
           res.setHeader("Access-Control-Expose-Headers", "X-Image-Width");
         }
         res.writeHead(200, {
-          "Content-Type": imageType(bytes),
+          "Content-Type": opts.contentType ?? imageType(bytes),
           "Content-Length": bytes.length,
           // No CORS header here: cors() has already set it with setHeader, and
           // headers passed to writeHead take precedence — repeating it would
@@ -212,9 +255,9 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
           // this response was authorised by a cookie, and a shared cache must
           // not be allowed to hand it to someone else; `private` keeps the
           // browser's own cache, which is where the speed came from anyway.
-          "Cache-Control": ctx.access.gated
-            ? "private, max-age=31536000, immutable"
-            : "public, max-age=31536000, immutable",
+          "Cache-Control":
+            opts.cacheControl ??
+            (ctx.access.gated ? "private, max-age=31536000, immutable" : "public, max-age=31536000, immutable"),
         });
         res.end(bytes);
       };
@@ -227,10 +270,71 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
       // phone.
       if (requestedWidth === null) {
         const cached = await readThumb(size as ThumbSize, itemId);
-        if (cached) return sendImage(cached);
+        if (cached) {
+          return sendImage(
+            cached,
+            undefined,
+            localId.kind === "local"
+              ? {
+                  cacheControl: "no-store",
+                  ...(size === "full" ? { contentType: localMediaMimeType(localId.relativePath) } : {}),
+                }
+              : {},
+          );
+        }
       } else {
         const hit = await cachedResized(size as ThumbSize, itemId, requestedWidth);
-        if (hit) return sendImage(hit.bytes, hit.width);
+        if (hit) {
+          return sendImage(hit.bytes, hit.width, localId.kind === "local" ? { cacheControl: "no-store" } : {});
+        }
+      }
+
+      if (localId.kind === "local") {
+        let bytes = await readThumb(size as ThumbSize, itemId);
+        let contentType: string | undefined;
+        if (!bytes) {
+          const local = await resolveLocalPhotoFile(itemId);
+          if (local.kind === "offline") {
+            return json(res, 409, {
+              error: "local-source-offline",
+              label: local.label,
+              reason: local.reason,
+            });
+          }
+          if (local.kind === "missing") return json(res, 404, { error: "No such local photo" });
+          if (local.kind === "invalid") return json(res, 404, { error: "No such local photo" });
+          if (local.kind !== "file") return json(res, 404, { error: "No such local photo" });
+          if (size === "full") {
+            if (local.mediaKind === "video") return json(res, 404, { error: "Use the video route for local video" });
+            try {
+              bytes = await readFile(local.path);
+              contentType = localMediaMimeType(local.relativePath);
+            } catch (error) {
+              if (["ENOENT", "ENODEV", "EIO"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+                invalidateLocalMediaCache();
+                return json(res, 409, { error: "local-source-offline", label: local.label });
+              }
+              throw error;
+            }
+          } else if (local.mediaKind === "video") {
+            bytes = await renderVideoPoster(local.path, BOX[size as "medium" | "large"]);
+          } else {
+            const original = await readFile(local.path);
+            bytes = await renderImageThumbnail(original, BOX[size as "medium" | "large"]);
+          }
+          if (!bytes) return json(res, 404, { error: "No local preview for this media" });
+          await writeThumb(size as ThumbSize, itemId, bytes);
+        }
+
+        if (requestedWidth !== null) {
+          const made = await resized(size as ThumbSize, itemId, requestedWidth);
+          if (!made) return json(res, 404, { error: "No local image for that item" });
+          return sendImage(made.bytes, made.width, { cacheControl: "no-store" });
+        }
+        return sendImage(bytes, undefined, {
+          cacheControl: "no-store",
+          ...(contentType ? { contentType } : {}),
+        });
       }
 
       // Only a miss costs a Graph request and a disk write. Loopback is the
@@ -279,15 +383,68 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
   [
     /^\/video\/(.+)$/,
     "GET",
-    async (_req, res, [encodedId]) => {
+    async (req, res, [encodedId]) => {
       // A remote reader does not get video. It is the one route that hands out a
       // pre-authenticated OneDrive URL rather than fetching the bytes itself, so
       // the traffic is the owner's and the URL is a capability for anyone who
       // sees it; and the app hides its own video affordances on a remote
       // connection to match. Nothing here is worth that.
-      if (!ctx.access.isLocal(_req)) return json(res, 404, { error: "No such route" });
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
       const itemId = decodeSegment(encodedId);
       if (!itemId) return json(res, 404, { error: "No such route" });
+      const localId = parseLocalPhotoId(itemId);
+      if (localId.kind === "invalid") return json(res, 404, { error: "No such route" });
+      if (localId.kind === "local") {
+        if (localMediaKind(localId.relativePath) !== "video") return json(res, 404, { error: "No local video" });
+        const local = await resolveLocalPhotoFile(itemId);
+        if (local.kind === "offline") {
+          return json(res, 409, { error: "local-source-offline", label: local.label, reason: local.reason });
+        }
+        if (local.kind !== "file" || local.mediaKind !== "video") {
+          return json(res, 404, { error: "No local video" });
+        }
+
+        let sizeBytes: number;
+        try {
+          sizeBytes = (await stat(local.path)).size;
+        } catch (error) {
+          if (["ENOENT", "ENODEV", "EIO"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+            invalidateLocalMediaCache();
+            return json(res, 409, { error: "local-source-offline", label: local.label });
+          }
+          throw error;
+        }
+        const range = parseByteRange(typeof req.headers.range === "string" ? req.headers.range : undefined, sizeBytes);
+        if (range.kind === "invalid") {
+          res.writeHead(416, {
+            "Accept-Ranges": "bytes",
+            "Content-Range": `bytes */${sizeBytes}`,
+            "Cache-Control": "no-store",
+          });
+          res.end();
+          return;
+        }
+
+        const partial = range.kind === "range";
+        const start = partial ? range.range.start : 0;
+        const end = partial ? range.range.end : sizeBytes - 1;
+        const stream = createReadStream(local.path, partial ? { start, end } : undefined);
+        stream.once("error", (error) => {
+          invalidateLocalMediaCache();
+          if (!res.headersSent) json(res, 409, { error: "local-source-offline", label: local.label });
+          else res.destroy(error);
+        });
+        res.writeHead(partial ? 206 : 200, {
+          "Content-Type": localMediaMimeType(local.relativePath),
+          "Content-Length": partial ? range.range.length : sizeBytes,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "no-store",
+          ...(partial ? { "Content-Range": `bytes ${start}-${end}/${sizeBytes}` } : {}),
+        });
+        stream.pipe(res);
+        return;
+      }
+
       const token = await getCachedAccessToken();
       if (!token) return json(res, 404, { error: "Not signed in" });
       const url = await fetchItemDownloadUrl(token, itemId);

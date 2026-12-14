@@ -5,6 +5,7 @@
 import { cachedSync, checkSync, protectedPaths, runSync, startSyncChecks, type ConflictChoice } from "../../jobs/sync.js";
 import { pins, removePin, setPin, writeSync } from "../../syncStore.js";
 import { invalidateCacheStats, thumbSize } from "../../thumbStore.js";
+import { parseLocalPhotoId } from "../../localMedia.js";
 import { json, readJsonBody, refuseIfBusy, type Route } from "../http.js";
 import * as jobs from "../jobs.js";
 import { beginWarm, clearCache, fetchAndCache, type ThumbSize } from "../media.js";
@@ -125,11 +126,22 @@ export const syncRoutes = (ctx: RouteContext): Route[] => [
       const remote = !ctx.access.isLocal(req);
       const cap = remote ? 200 : 20000;
       const ids = Array.isArray(body.ids) ? body.ids.slice(0, cap) : [];
+      const localIds = ids.filter((id) => parseLocalPhotoId(id).kind !== "not-local");
+      const graphIds = ids.filter((id) => parseLocalPhotoId(id).kind === "not-local");
+      if (localIds.length > 0 && graphIds.length === 0) {
+        return json(res, 202, {
+          requested: 0,
+          alreadyCached: 0,
+          warming: 0,
+          ignoredLocal: localIds.length,
+        });
+      }
       if (remote && !ctx.thumbLimiter.take(req.socket.remoteAddress ?? "unknown")) {
         res.setHeader("Retry-After", "1");
         return json(res, 429, { error: "Too many thumbnails at once; slow down." });
       }
-      json(res, 202, await beginWarm(size, ids));
+      const result = await beginWarm(size, graphIds);
+      json(res, 202, { ...result, ignoredLocal: localIds.length });
     },
   ],
   /**
@@ -145,7 +157,10 @@ export const syncRoutes = (ctx: RouteContext): Route[] => [
     async (req, res) => {
       const body = await readJsonBody<{ size?: string; ids?: string[] }>(req);
       const size = body.size === "medium" ? "medium" : "large";
-      const ids = Array.isArray(body.ids) ? body.ids.slice(0, 5000) : [];
+      const requestedIds = Array.isArray(body.ids) ? body.ids.slice(0, 5000) : [];
+      const ids = ctx.access.isLocal(req)
+        ? requestedIds
+        : requestedIds.filter((id) => parseLocalPhotoId(id).kind === "not-local");
       const sizes: Record<string, number> = {};
       await Promise.all(
         ids.map(async (id) => {
