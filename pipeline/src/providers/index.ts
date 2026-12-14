@@ -50,6 +50,12 @@ export interface ProviderPreset {
    */
   reasoningEffort?: string;
   /**
+   * OpenAI-compatible only: photos per caption request. Cloud services use the
+   * provider default (6); local services use 4 so two concurrent batches stay
+   * inside a typical 8K context window.
+   */
+  batchSize?: number;
+  /**
    * The path `validateProvider` probes to ask whether the key is real.
    * Default `models` — but only where `GET /models` is auth-bound: a
    * provider whose list is public (OpenRouter) would answer 200 to
@@ -139,6 +145,7 @@ const RAW_PRESETS: ProviderPreset[] = [
     // A local server has no key; the field exists only so the form has
     // something to write. Model and URL are the parts that matter here.
     reasoningEffort: "none",
+    batchSize: 4,
   },
   {
     // LM Studio is not Ollama with a different port: it speaks the same
@@ -160,6 +167,7 @@ const RAW_PRESETS: ProviderPreset[] = [
     apiKeyEnv: "LMSTUDIO_API_KEY",
     jsonMode: "prompt",
     reasoningEffort: "none",
+    batchSize: 4,
   },
   {
     // Unsloth Desktop exposes an OpenAI-compatible endpoint on local port 8888
@@ -177,6 +185,7 @@ const RAW_PRESETS: ProviderPreset[] = [
     requiresKey: true,
     jsonMode: "prompt",
     reasoningEffort: "none",
+    batchSize: 4,
   },
 ];
 
@@ -278,6 +287,7 @@ function openAiConfig(preset: ProviderPreset): OpenAiCompatConfig {
     jsonMode: preset.jsonMode,
     tokenParam: preset.tokenParam,
     reasoningEffort: resolveReasoningEffort(preset),
+    batchSize: preset.batchSize,
   };
 }
 

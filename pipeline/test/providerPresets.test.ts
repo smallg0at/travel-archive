@@ -68,6 +68,7 @@ describe("the local Unsloth Desktop preset", () => {
     expect(preset!.model).toBe("unsloth/Qwen3.5-9B-GGUF");
     expect(preset!.apiKeyEnv).toBe("UNSLOTH_API_KEY");
     expect(preset!.requiresKey).toBe(true);
+    expect(preset!.batchSize).toBe(4);
   });
 
   it("lets Settings store the endpoint, model and Unsloth API key", () => {

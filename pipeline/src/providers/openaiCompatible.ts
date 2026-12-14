@@ -144,6 +144,12 @@ export interface OpenAiCompatConfig {
    * by it. See `resolveReasoningEffort` for why the local presets set "none".
    */
   reasoningEffort?: string;
+  /**
+   * Images per caption request. Defaults to BATCH_SIZE (6). Local presets cap
+   * this lower: with a small context window and parallel slots, two full-size
+   * batches must fit at once without evicting the KV cache.
+   */
+  batchSize?: number;
 }
 
 async function chat(
@@ -461,7 +467,7 @@ export function createOpenAiCompatProvider(cfg: OpenAiCompatConfig): AiProvider 
   return {
     captionPhoto: (input, signal) => captionPhoto(cfg, input, signal),
     captionPhotos: (inputs, signal) => captionPhotos(cfg, inputs, signal),
-    batchSize: BATCH_SIZE,
+    batchSize: cfg.batchSize ?? BATCH_SIZE,
     summarizeDay: (input) => summarizeDay(cfg, input),
     summarizeTrip: (input) => summarizeTrip(cfg, input),
     translate: (input) => translate(cfg, input),

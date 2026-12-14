@@ -151,3 +151,9 @@
 
 - `POST /jobs/local-scan` 接受 `mode: "incremental" | "full"`（缺省为 `incremental`）。增量扫描仍完整遍历目录并核对文件，但对已记录 `source.fileMtimeMs` 且大小、mtime、路径和指纹都一致的文件直接复用旧记录，不再读取文件内容；首次升级时旧记录（没有 `fileMtimeMs`）按大小匹配并写入当前 mtime 作为缓存种子，之后按 mtime 判断。`pendingFingerprint` 存在时强制重读。全量扫描忽略缓存，始终重新读取并计算指纹，用于校验同大小同 mtime 被替换的文件。
 - 视频指纹改为 `video-sha256:`：对大于 2 MiB 的文件只哈希文件大小 + 首 1 MiB + 尾 1 MiB；不超过 2 MiB 的视频整文件哈希。旧记录中的整文件 `sha256:` 视频指纹在仍匹配时保留，避免升级时丢失已有分析结果；Analyze 的视频变更检查会按旧指纹类型选择同一算法。
+
+### 2026-12-15 本地批量分析的 TTFT 与 Unsloth 设置
+
+- 本地提供者（Ollama / LM Studio / Unsloth Desktop）每请求最多 4 张照片，云端 OpenAI 兼容提供者仍为 6 张；批次之间按 `ANALYZE_CONCURRENCY` 并发。8K 上下文下两路并发各批不超过约 3.2K tokens，留出输出余量。
+- 本地分析的 800px 图片在 Unsloth 的视觉投影器（mmproj）跑在 GPU 时，4 张一批真实照片的请求约 9–20 秒；Unsloth Desktop 自动内存设置曾选择 46,848 上下文并给 llama-server 加 `--no-mmproj-offload`，视觉编码改走 CPU，导致首 token 25–160 秒。把该模型 Run settings 的 Context 固定为 8192，在 Extra llama-server arguments 填写 `--mmproj-offload` 并勾选 Always load with these settings 后，视觉投影器随 LLM 进 GPU，首 token 降到数秒量级，GPU 利用率可达 100%。
+- 取消任务会通过 AbortSignal 中止正在进行的模型请求，已完成照片逐张落盘，剩余项下次可继续。
