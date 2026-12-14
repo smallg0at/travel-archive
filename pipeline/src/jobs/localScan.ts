@@ -12,6 +12,7 @@ import {
   saveLocalShard,
 } from "../localArchiveStore.js";
 import { scanLocalFiles, type LocalFileScanResult } from "../localFileScan.js";
+import { buildLocalHomeIndex } from "./localHomeIndex.js";
 import type { ProgressFn } from "./analyze.js";
 
 export interface LocalScanSource {
@@ -210,9 +211,11 @@ export async function runLocalScan(
     ...index,
     months: [...summaries.values()].filter((month) => month.photoCount > 0).sort((a, b) => a.month.localeCompare(b.month)),
   };
-  if (stable(nextIndex.months) !== stable(index.months) || changed) {
+  const indexChanged = stable(nextIndex.months) !== stable(index.months) || changed;
+  if (indexChanged) {
     await saveLocalIndex(nextIndex);
   }
+  await buildLocalHomeIndex(onProgress);
 
   onProgress({
     phase: "done",

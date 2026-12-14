@@ -2,9 +2,10 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { dataFile } from "./paths.js";
 import { writeFileAtomic } from "./atomicWrite.js";
-import type { ArchiveIndexFile, PhotoShard, SearchIndexFile, TranslationFile } from "@travel-archive/shared";
+import type { ArchiveIndexFile, HomeIndexFile, PhotoShard, SearchIndexFile, TranslationFile } from "@travel-archive/shared";
 import { CONTENT_LANGUAGES, SCHEMA_VERSION } from "@travel-archive/shared";
 import { assertNotShrinking, indexRecords, shardRecords } from "./writeGuard.js";
+import { HOME_SCHEMA } from "./homeSchema.js";
 
 /**
  * The local photo source's own store, under `data/local/`.
@@ -20,6 +21,7 @@ import { assertNotShrinking, indexRecords, shardRecords } from "./writeGuard.js"
  *   data/local/index.json            nav + day structure for local sources
  *   data/local/photos/<yyyy-mm>.json every local PhotoRecord for that month
  *   data/local/search.json           local-only search index (optional)
+ *   data/local/home.json             local-only map and day-out index
  *
  * Only `dataFile("local", ...)` is ever used, every path is checked to stay
  * inside that directory, and every write is atomic (`writeFileAtomic`) because
@@ -31,6 +33,7 @@ import { assertNotShrinking, indexRecords, shardRecords } from "./writeGuard.js"
  */
 
 export const LOCAL_INDEX_FILE = "index.json";
+export const LOCAL_HOME_FILE = "home.json";
 export const LOCAL_SEARCH_FILE = "search.json";
 export const LOCAL_PHOTOS_DIR = "photos";
 
@@ -134,6 +137,28 @@ export async function saveLocalIndex(index: ArchiveIndexFile): Promise<void> {
   index.schemaVersion = SCHEMA_VERSION;
   index.generatedAt = new Date().toISOString();
   await writeFileAtomic(localPath(LOCAL_INDEX_FILE), JSON.stringify(index, null, 2));
+}
+
+/** The local map index, or null until local place data has been derived. */
+export async function loadLocalHomeIndex(): Promise<HomeIndexFile | null> {
+  const existing = await readJson<HomeIndexFile>(localPath(LOCAL_HOME_FILE));
+  if (existing && existing.schemaVersion > HOME_SCHEMA) {
+    throw new Error(
+      `data/local/${LOCAL_HOME_FILE} is schema v${existing.schemaVersion}, newer than this build's v${HOME_SCHEMA}.`,
+    );
+  }
+  return existing;
+}
+
+/** Writes only the local derived home data. It has no upload or dirty path. */
+export async function saveLocalHomeIndex(file: HomeIndexFile): Promise<number> {
+  if (file.schemaVersion > HOME_SCHEMA) {
+    throw new Error(`Cannot save local home schema v${file.schemaVersion}; this build supports v${HOME_SCHEMA}.`);
+  }
+  file.builtAt = new Date().toISOString();
+  const body = JSON.stringify(file);
+  await writeFileAtomic(localPath(LOCAL_HOME_FILE), body);
+  return Buffer.byteLength(body);
 }
 
 /** One month of local records, or an empty shard when it has never been scanned. */

@@ -11,6 +11,7 @@ import { renderCapability, renderImageThumbnail, renderVideoPoster, BOX } from "
 import { mayBeAnalyzed } from "../screenshots.js";
 import { assignLocalDuplicates } from "./localScan.js";
 import { buildLocalSearchIndex } from "./localSearchIndex.js";
+import { buildLocalHomeIndex } from "./localHomeIndex.js";
 import {
   captionContextFor,
   contextSources,
@@ -291,7 +292,10 @@ export async function runLocalAnalyze(
     }
   }
 
-  if (anyChanged) await buildLocalSearchIndex(onProgress);
+  if (anyChanged) {
+    await buildLocalSearchIndex(onProgress);
+    await buildLocalHomeIndex(onProgress);
+  }
   onProgress({
     phase: signal?.aborted ? "cancelled" : "done",
     done: result.analyzed,

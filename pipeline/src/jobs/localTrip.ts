@@ -11,6 +11,7 @@ import { loadLocalTripDefinitions, localTripId, writeLocalTripDefinitions } from
 import { bucketDays } from "./sections.js";
 import { runLocalOrganize, type LocalOrganizeDependencies } from "./localOrganize.js";
 import { buildLocalSearchIndex } from "./localSearchIndex.js";
+import { buildLocalHomeIndex } from "./localHomeIndex.js";
 import { getProvider } from "../providers/index.js";
 import type { AiProvider, TripDayInput } from "../providers/types.js";
 import type { ProgressFn } from "./analyze.js";
@@ -284,6 +285,7 @@ export async function runLocalTrip(
   section.narrativeGeneratedAt = new Date().toISOString();
   await saveLocalIndex(finalIndex);
   await buildLocalSearchIndex(onProgress);
+  await buildLocalHomeIndex(onProgress);
   onProgress({ phase: "done", done: 1, total: 1, message: `Wrote local trip "${narrative.name}".` });
   return { days: days.length, narrativeChars: narrative.narrative.length, places: narrative.places.length };
 }
@@ -410,6 +412,7 @@ export async function defineLocalTrip(startDate: string, endDate: string, name: 
     index.sections = bucketDays(index.sections.flatMap((section) => section.days), next, index.sections);
     await saveLocalIndex(index);
     await buildLocalSearchIndex(() => {});
+    await buildLocalHomeIndex(() => {});
     return definition;
   });
 }
@@ -435,5 +438,6 @@ export async function deleteLocalTrip(id: string): Promise<void> {
       }
     }
     await buildLocalSearchIndex(() => {});
+    await buildLocalHomeIndex(() => {});
   });
 }

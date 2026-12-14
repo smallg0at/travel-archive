@@ -12,6 +12,7 @@ import { dayKey, sameIds } from "../util.js";
 import { findTripFor, type TripDefinition } from "../tripDefs.js";
 import { bucketDays } from "./sections.js";
 import { buildLocalSearchIndex } from "./localSearchIndex.js";
+import { buildLocalHomeIndex } from "./localHomeIndex.js";
 import { claimOnce, decideDay, dominantPlace, type DayOutcome, type OrganizeOptions } from "./organize.js";
 import type { ProgressFn } from "./analyze.js";
 import { getProvider } from "../providers/index.js";
@@ -295,7 +296,10 @@ export async function runLocalOrganize(
     result.days = savedDays;
     result.trips = context.index.sections.filter((section) => section.kind === "trip").length;
     result.months = context.index.sections.filter((section) => section.kind === "month").length;
-    if (checkpointed) await buildLocalSearchIndex(onProgress);
+    if (checkpointed) {
+      await buildLocalSearchIndex(onProgress);
+      await buildLocalHomeIndex(onProgress);
+    }
     onProgress({ phase: "cancelled", message: "Cancelled before writing the remaining local days." });
     return result;
   }
@@ -308,6 +312,7 @@ export async function runLocalOrganize(
   );
   await saveLocalIndex(context.index);
   await buildLocalSearchIndex(onProgress);
+  await buildLocalHomeIndex(onProgress);
   result.days = days.length;
   result.trips = context.index.sections.filter((section) => section.kind === "trip").length;
   result.months = context.index.sections.filter((section) => section.kind === "month").length;

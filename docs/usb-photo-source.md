@@ -1,6 +1,6 @@
 # Proposal: 可插拔移动媒体（USB / SD 卡）作为独立照片源
 
-> **状态**：Phase 1/2 已实现；Phase 3 的本地 organize、trip、search、translation、source-aware 编辑和 owner-only 组合读取 API 已实现。Home 派生数据与 app 接入仍未完成。同日合并规则已确定，UI 阶段待草图；只读介质注册方式仍待决定。
+> **状态**：Phase 1/2 已实现；Phase 3 的本地 organize、trip、search、translation、source-aware 编辑、owner-only 组合读取 API 和本地 `home.json` 派生已实现。app 读取接入仍未完成。同日合并规则已确定，UI 阶段待草图；初版不支持只读介质。
 >
 > **核心边界**：本地源的索引、派生文本与缓存只写入本机 `data/local/`，不进入 OneDrive 的归档或同步流程。手机继续只读 OneDrive，不展示本地源。
 
@@ -15,7 +15,7 @@
 - OneDrive 的 `index.json`、月度 shard、`search.json` 和翻译文件不得包含本地源的照片、ID 或文本。
 - 本地源默认只在归档主机的桌面端可读，不经局域网读者 API 暴露。手机及无本地 job server 的浏览器继续只读 OneDrive。
 - 原图保留在注册目录中；本功能不复制原图到 `data/`。
-- 本地源初版按只读介质处理，不重命名、删除或修改源文件。若后续要支持写操作，另行设计并加入明确的确认与恢复规则。
+- 初版只注册可写入源标记的目录，不支持只读介质。除注册标记外，不重命名、删除或修改源照片；若后续要支持照片写操作，另行设计并加入明确的确认与恢复规则。
 - `analyze` 会把待分析图像发送给当前配置的 AI 服务商；`organize`、`trip` 和 `translate` 会发送本地照片说明、日记、行程文字或翻译文本。执行这些任务前必须明确确认。不上 OneDrive 不代表不上其他服务；若要求图像或文字完全不离开本机，只能使用本地模型或禁用相应任务。
 
 **明确不做（Non-Goals）**：
@@ -44,7 +44,7 @@
 - **源标记**：注册目录时写入 `.travel-archive-source.json`，保存 `version`、随机 `sourceId`、标签和创建时间。标记写入失败时不应静默降级成依赖绝对路径的源。
 - **本机注册表**：`data/local/sources.json` 记录 `sourceId`、标签、忽略规则、目录相对卷根的位置、上次完整扫描时间和上次挂载路径。盘符或绝对路径只作诊断信息。
 - **挂载发现**：枚举系统当前挂载卷，通过卷根目录和已保存的相对目录定位标记；同时尝试上次路径作为快速路径。当前 Windows 实现只枚举固定盘和可移动盘根目录，PowerShell 子进程有 4 秒超时，只在本机显式注册/解析/扫描时调用，不在 `/health`、OOBE 轮询或后台任务中运行。只探测注册目录的标记，不递归搜索磁盘。卷与注册目录无法唯一匹配时标为 `offline` 或 `ambiguous`，不得猜测。
-- **可写限制**：初版注册需要能在源目录写入标记。只读介质的注册方式尚未确定，应在开发前决定是否支持由本机注册表保存身份、并要求用户在每次无法验证时手动确认。
+- **可写限制**：初版只注册能在源目录写入标记的目录；只读介质不支持，不提供本机注册表身份回退。
 - **状态作用域**：在线状态和扫描时间按 `sourceId` 分别保存，不能复用 OneDrive 的 `lastScanAt`。
 
 ### 3.2 `PhotoRecord` 与 ID 契约（`shared/src/types.ts`）
@@ -80,7 +80,7 @@
 
 ### 3.4 本地存储和 OneDrive 严格分离
 
-- 使用独立布局，例如 `data/local/index.json`、`data/local/photos/<yyyy-mm>.json`、`data/local/search.json` 和本地翻译文件。所有本地写操作走专用 local store，不调用会上传 Graph 的 `saveIndex`、`saveShard` 或 `saveSearchIndex`。
+- 使用独立布局，例如 `data/local/index.json`、`data/local/photos/<yyyy-mm>.json`、`data/local/search.json`、`data/local/home.json` 和本地翻译文件。所有本地写操作走专用 local store，不调用会上传 Graph 的 `saveIndex`、`saveShard`、`saveSearchIndex` 或 `saveHomeIndex`。
 - `sync.ts` 只同步 OneDrive 的归档文件。不得把 `data/local/` 加入同步清单，也不得因本地写入改变 OneDrive 的 dirty 标记。
 - `jobs/searchIndex.ts` 当前会把生成的搜索索引上传到 OneDrive。本地搜索索引必须由本地记录单独生成；本地服务可以在响应时组合搜索结果，但不得持久化或上传组合结果。
 - 同样检查翻译、trip、home 和其他派生文件。它们只要引用本地照片或包含本地生成文本，就必须留在本地。
@@ -116,10 +116,10 @@
 
 ## 4. 分阶段实施与验收
 
-- **Phase 0（冻结边界）**：同日合并和 Analyze/organize/trip 的外部 AI 确认规则已确定；只读介质如何注册仍待决定。文件指纹、局域网隔离和存储清单已落实。
+- **Phase 0（冻结边界）**：同日合并和 Analyze/organize/trip 的外部 AI 确认规则已确定；初版不支持只读介质。文件指纹、局域网隔离和存储清单已落实。
 - **Phase 1（注册、发现与本地扫描）**：实现 loopback-only 的 `/sources/local` 注册/解析接口和显式 `/jobs/local-scan`、源标记解析、挂载发现、本地独立 shard、逐源完整扫描状态和离线/失败保护。验收离线、空源、忽略路径、部分扫描、取消和读错误都不删除数据；盘符变化不改变 ID；同路径同长度替换会改变指纹并清空旧派生字段。
 - **Phase 2（媒体读取与本地分析）**：实现来源路由、指纹变化处理、缓存失效、本地缩略图/原图/视频 `Range`，以及只写本地存储的分析流程。验收同名文件、同路径替换、跨源同月和拔盘后的缓存行为。
-- **Phase 3（本地派生数据与桌面读取视图）**：本地 organize、trip、search、translation、日与 trip 编辑及 owner-only 组合 index/shard/search/i18n API 已实现；local home 派生数据与 app 接入仍待完成。切换客户端前先展示当前页面与草图并取得确认。验收相同日期的分组、局域网隔离，以及所有 OneDrive 上传内容不含本地 ID、记录或文本。
+- **Phase 3（本地派生数据与桌面读取视图）**：本地 organize、trip、search、translation、日与 trip 编辑、local `home.json` 及 owner-only 组合 index/shard/search/i18n API 已实现；组合 home 读取和 app 接入仍待完成。切换客户端前先展示当前页面与草图并取得确认。验收相同日期的分组、局域网隔离，以及所有 OneDrive 上传内容不含本地 ID、记录或文本。
 - **Phase 4（OOBE、Settings 与离线状态 UI）**：在 OOBE 和 Settings 提供本地源管理入口；OOBE 注册可选，且本地扫描由独立的明确操作启动。保留现有四步流程和 OneDrive 首次扫描/已有归档同步语义。灯箱和视频播放器显示明确离线状态。更新 `docs/oobe.md`、OOBE 服务端状态/路由与客户端入口；交互实现前先提供草图供确认。验收 OOBE 轮询和保存设置不会触发扫描，远程读者不能访问管理接口。
 - **Phase 5（可选，Portable）**：再评估应用、`data/` 和照片目录同盘携带。除 `desktop/src/main.ts` 的 `userData` / `ARCHIVE_HOME` 路径外，还需处理卷发现、机器绑定的 DPAPI 密钥和换机恢复说明。
 
