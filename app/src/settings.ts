@@ -345,7 +345,6 @@ export async function showSettings(): Promise<void> {
       label: ui.settings.groups.archive,
       build: () => [
         librarySection(archive),
-        writable ? photosFolderSection() : null,
         writable ? offlineSection(sync) : null,
         writable ? storageSection(sync) : null,
       ],
@@ -353,12 +352,14 @@ export async function showSettings(): Promise<void> {
     {
       id: "sync",
       label: ui.settings.groups.sync,
-      // This machine's: scanning and syncing the archive, and the pass that
-      // watches it while nobody is looking. A remote reader is shown only the
-      // archive it is reading and how this window looks — the server refuses
-      // every control here anyway.
+      // This machine's: the folder OneDrive mirrors, scanning and syncing the
+      // archive, and the pass that watches it while nobody is looking. A remote
+      // reader is shown only the archive it is reading and how this window
+      // looks — the server refuses every control here anyway.
       build: () =>
-        writable ? [scanSection(sync), syncSection(sync), backgroundSection()] : [],
+        writable
+          ? [photosFolderSection(), scanSection(sync), syncSection(sync), backgroundSection()]
+          : [],
     },
     {
       id: "local-sources",
@@ -1146,7 +1147,7 @@ function syncSection(status: SyncStatus): HTMLElement {
   // about syncing, and a reader looking for the check interval opened this
   // section, not that one.
   const auto = el<HTMLLabelElement>(
-    `<label class="set-check"><input type="checkbox"><span>${ui.settings.autoCheck}</span></label>`,
+    `<label class="set-check set-toggle"><input type="checkbox" role="switch"><span>${ui.settings.autoCheck}</span></label>`,
   );
   const box = auto.querySelector("input") as HTMLInputElement;
   // The stored value. It was hard-coded to checked, so unticking it looked
@@ -1398,7 +1399,7 @@ function notifySection(): HTMLElement {
 
   const makeSwitch = (label: string) => {
     const wrap = el<HTMLLabelElement>(
-      `<label class="set-check" hidden><input type="checkbox"><span></span></label>`,
+      `<label class="set-check set-toggle" hidden><input type="checkbox" role="switch"><span></span></label>`,
     );
     wrap.querySelector("span")!.textContent = label;
     return { wrap, box: wrap.querySelector("input") as HTMLInputElement };
@@ -1632,7 +1633,7 @@ function remoteSection(): HTMLElement {
   body.append(reach, infoCard, openWarn, savedWarn);
 
   const exposedLabel = el<HTMLLabelElement>(
-    `<label class="set-check" hidden><input type="checkbox"><span>${ui.settings.remoteExpose}</span></label>`,
+    `<label class="set-check set-toggle" hidden><input type="checkbox" role="switch"><span>${ui.settings.remoteExpose}</span></label>`,
   );
   const exposed = exposedLabel.querySelector("input") as HTMLInputElement;
 
@@ -1891,7 +1892,7 @@ function backgroundSection(): HTMLElement {
 
   const note = el<HTMLParagraphElement>(`<p class="set-note">${ui.settings.backgroundNote}</p>`);
   const control = el<HTMLLabelElement>(
-    `<label class="set-check" hidden><input type="checkbox"><span>${ui.settings.backgroundOn}</span></label>`,
+    `<label class="set-check set-toggle" hidden><input type="checkbox" role="switch"><span>${ui.settings.backgroundOn}</span></label>`,
   );
   const box = control.querySelector("input") as HTMLInputElement;
   // What the Run key holds, carried by the checkbox's own hint rather than a
