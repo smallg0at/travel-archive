@@ -6,6 +6,7 @@ import { isLocalMachine, resolveLocalSource } from "./backend";
 import { localSourceLabel } from "./archiveSource";
 import { thumbnailSource } from "./photoSource";
 import { el, sourceKeyForPhoto, tagChip, transcript, transcriptOriginal } from "./photoUi";
+import { clearLocalSourceStatus, reportOfflineLocalSource } from "./localSourceStatus";
 import { addPhotoTimeControl } from "./dayEdit";
 import { screenCaptionSlot } from "./screenCaptions";
 import { loc } from "./contentLang";
@@ -611,9 +612,7 @@ function canPlayVideo(photo: PhotoRecord): boolean {
 }
 
 function hideLightboxStatus(): void {
-  const { status } = dom();
-  status.hidden = true;
-  status.replaceChildren();
+  clearLocalSourceStatus(dom().status);
 }
 
 /**
@@ -621,21 +620,13 @@ function hideLightboxStatus(): void {
  * when the failure was explained to the reader, so callers do not also fall
  * back to a poster that will fail the same way.
  */
-async function noteLocalSourceFailure(photo: PhotoRecord, mine: number): Promise<boolean> {
-  const source = photo.source;
-  if (source?.kind !== "local") return false;
-  let offline = false;
-  try {
-    const resolution = await resolveLocalSource(source.sourceId);
-    offline = resolution.status !== "online";
-  } catch {
-    return false;
-  }
-  if (!offline || mine !== token) return false;
-  const { status } = dom();
-  status.textContent = ui.viewer.localSourceOffline(localSourceLabel(source.sourceId) ?? source.sourceId);
-  status.hidden = false;
-  return true;
+function noteLocalSourceFailure(photo: PhotoRecord, mine: number): Promise<boolean> {
+  return reportOfflineLocalSource(photo, dom().status, {
+    resolve: resolveLocalSource,
+    label: localSourceLabel,
+    formatMessage: ui.viewer.localSourceOffline,
+    isCurrent: () => mine === token,
+  });
 }
 
 /** Tears the video down so the next photo does not inherit its src or audio. */
