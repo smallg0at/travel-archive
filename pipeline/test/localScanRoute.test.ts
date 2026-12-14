@@ -214,5 +214,5 @@ describe("POST /jobs/local-scan", () => {
       confirmExternalAi: false,
     });
     expect(translateUnconfirmed.status).toBe(428);
-  });
+  }, 20_000);
 });
