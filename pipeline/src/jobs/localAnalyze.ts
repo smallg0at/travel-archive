@@ -17,6 +17,7 @@ import {
   contextSources,
   geocodeBeforeCaptioning,
   inheritToDuplicates,
+  pooled,
   TOKENS_IN_PER_PHOTO,
   TOKENS_OUT_PER_PHOTO,
   type ProgressFn,
@@ -45,6 +46,8 @@ export interface LocalAnalyzeDependencies {
   /** Test seam. Production calls use the configured provider only when the job runs. */
   provider?: Pick<AiProvider, "captionPhoto">;
   assertGazetteerReady?: () => Promise<void>;
+  /** Test seam; defaults to env.analyzeConcurrency (2 for local providers). */
+  concurrency?: number;
 }
 
 type LocalImage =
@@ -192,13 +195,14 @@ export async function runLocalAnalyze(
 
   const provider = deps.provider ?? getProvider();
   const sources = contextSources(index);
+  const concurrency = Math.max(1, Math.floor(deps.concurrency ?? env.analyzeConcurrency));
   let anyChanged = false;
   let sourceOffline = false;
   onProgress({
     phase: "analyzing",
     done: 0,
     total,
-    message: `Analyzing ${total} local photo(s); rendered image data goes to the configured AI provider.`,
+    message: `Analyzing ${total} local photo(s), ${concurrency} at a time; rendered image data goes to the configured AI provider.`,
   });
 
   for (const { month, targets } of plan) {
@@ -213,10 +217,19 @@ export async function runLocalAnalyze(
       anyChanged = true;
     }
 
-    for (const [i, target] of targets.entries()) {
-      if (signal?.aborted || sourceOffline) break;
+    // Provider calls may run in parallel, but shard mutations and writes are
+    // serialized so concurrent captions cannot clobber each other's results.
+    let shardQueue: Promise<unknown> = Promise.resolve();
+    const withShard = <T>(work: () => Promise<T> | T): Promise<T> => {
+      const run = shardQueue.then(work);
+      shardQueue = run.then(() => undefined, () => undefined);
+      return run;
+    };
+
+    await pooled(targets, concurrency, async (target) => {
+      if (signal?.aborted || sourceOffline) return;
       const current = shard.photos[target.id];
-      if (!current) continue;
+      if (!current) return;
 
       let prepared: LocalImage;
       try {
@@ -224,14 +237,14 @@ export async function runLocalAnalyze(
       } catch (error) {
         result.failed++;
         onProgress({ message: `failed ${current.fileName}: ${(error as Error).message}` });
-        continue;
+        return;
       }
 
       if (prepared.kind === "offline") {
         onProgress({ message: `source offline: ${prepared.label}; connect it and retry.` });
         result.failed++;
         sourceOffline = true;
-        break;
+        return;
       }
       if (prepared.kind === "missing") {
         result.skipped++;
@@ -241,29 +254,45 @@ export async function runLocalAnalyze(
         } else {
           onProgress({ message: `no local preview: ${current.fileName}` });
         }
-        continue;
+        return;
       }
       if (prepared.kind === "changed") {
-        shard.photos[current.id] = clearStaleDescription(current, prepared.fingerprint);
-        assignLocalDuplicates(Object.values(shard.photos));
-        await invalidateThumbs(current.id);
-        await saveLocalShard(opts.sourceId, shard);
+        await withShard(async () => {
+          const latest = shard.photos[current.id];
+          if (!latest) return;
+          shard.photos[current.id] = clearStaleDescription(latest, prepared.fingerprint);
+          assignLocalDuplicates(Object.values(shard.photos));
+          await invalidateThumbs(current.id);
+          await saveLocalShard(opts.sourceId, shard);
+          monthChanged = true;
+          anyChanged = true;
+        });
         result.stale++;
         result.skipped++;
-        monthChanged = true;
-        anyChanged = true;
         onProgress({ message: `file changed since scan: ${current.fileName}; rescan before analyzing it.` });
-        continue;
+        return;
       }
+      if (signal?.aborted || sourceOffline) return;
 
+      let caption: Awaited<ReturnType<typeof provider.captionPhoto>>;
       try {
-        const caption = await provider.captionPhoto({
+        caption = await provider.captionPhoto({
           imageBase64: prepared.bytes.toString("base64"),
           mediaType: "image/jpeg",
-          context: captionContextFor(shard.photos[current.id], sources),
+          context: captionContextFor(shard.photos[current.id] ?? current, sources),
         } satisfies CaptionPhotoInput);
+      } catch (error) {
+        result.failed++;
+        onProgress({ message: `failed ${current.fileName}: ${(error as Error).message}` });
+        return;
+      }
+
+      let applied = false;
+      await withShard(async () => {
+        const latest = shard.photos[current.id];
+        if (!latest) return;
         const updated: PhotoRecord = {
-          ...shard.photos[current.id],
+          ...latest,
           analyzedAt: new Date().toISOString(),
           contentType: caption.contentType,
           caption: caption.caption,
@@ -273,17 +302,16 @@ export async function runLocalAnalyze(
         };
         shard.photos[current.id] = updated;
         result.inherited += inheritToDuplicates(shard, updated);
-        result.analyzed++;
         await saveLocalShard(opts.sourceId, shard);
         monthChanged = true;
         anyChanged = true;
+        applied = true;
+      });
+      if (applied) {
+        result.analyzed++;
         onProgress({ phase: "analyzing", done: result.analyzed, total });
-      } catch (error) {
-        result.failed++;
-        onProgress({ message: `failed ${current.fileName}: ${(error as Error).message}` });
       }
-      if (i % 5 === 4) onProgress({ phase: "analyzing", done: result.analyzed, total });
-    }
+    });
 
     if (monthChanged) {
       const summary = index.months.find((entry) => entry.month === month);

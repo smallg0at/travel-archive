@@ -192,4 +192,63 @@ describe("local analyze", () => {
     expect(pending?.source?.kind === "local" && pending.source.pendingFingerprint).toMatch(/^sha256:/);
     await expect(planLocalAnalyze({ sourceId: source.sourceId })).resolves.toMatchObject({ total: 1 });
   });
+
+  it("runs local caption calls concurrently and keeps every result in the shard", async () => {
+    const home = await tempDir("local-analyze-parallel-home-");
+    const volume = await tempDir("local-analyze-parallel-volume-");
+    process.env.ARCHIVE_HOME = home;
+    const sourceDir = join(volume, "photos");
+    await mkdir(sourceDir);
+    for (let i = 0; i < 4; i++) {
+      await writeFile(
+        join(sourceDir, `IMG_20250412_1430${i}0.jpg`),
+        await sharp({
+          create: { width: 8, height: 6, channels: 3, background: { r: 30 + i * 50, g: 80, b: 160 } },
+        }).jpeg().toBuffer(),
+      );
+    }
+    const source = await registerSource({ volumeRoot: volume, relativeDir: "photos", label: "Parallel fixture" });
+    await runLocalScan({ sourceId: source.sourceId, label: source.label, rootPath: sourceDir }, () => {});
+    await expect(planLocalAnalyze({ sourceId: source.sourceId })).resolves.toMatchObject({ total: 4 });
+
+    let calls = 0;
+    let active = 0;
+    let maxActive = 0;
+    const provider: Pick<AiProvider, "captionPhoto"> = {
+      async captionPhoto() {
+        const current = ++calls;
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        active--;
+        return {
+          contentType: "scene",
+          caption: `Caption ${current}`,
+          tags: ["parallel"],
+          extractedText: null,
+          notable: false,
+        };
+      },
+    };
+    const progress: number[] = [];
+    const result = await runLocalAnalyze(
+      { sourceId: source.sourceId },
+      (update) => {
+        if (update.done !== undefined) progress.push(update.done);
+      },
+      undefined,
+      { provider, assertGazetteerReady: async () => {}, concurrency: 2 },
+    );
+
+    expect(maxActive).toBe(2);
+    expect(calls).toBe(4);
+    expect(result.analyzed).toBe(4);
+    expect(progress.at(-1)).toBe(4);
+    const shard = await loadLocalShard(source.sourceId, "2025-04");
+    const photos = Object.values(shard.photos);
+    expect(photos).toHaveLength(4);
+    expect(photos.every((photo) => photo.analyzedAt && photo.caption?.startsWith("Caption "))).toBe(true);
+    expect(new Set(photos.map((photo) => photo.caption)).size).toBe(4);
+    expect((await loadLocalIndex(source.sourceId)).months[0].analyzedCount).toBe(4);
+  });
 });
