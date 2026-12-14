@@ -56,7 +56,7 @@ import { renderContentLanguageControl } from "./contentLang";
 import { fmtDate, jobPhase, num, ui } from "./i18n";
 import qrcode from "qrcode-generator";
 import { checkProvider, keyState, providerChoice, providerName } from "./providerChoice";
-import { button, labelledInput, row, section, setPathValue, setRowValue } from "./settingsUi";
+import { button, card, group, labelledInput, row, section, setPathValue, setRowValue } from "./settingsUi";
 import { screensSection } from "./screensSettings";
 import { localSourceStatus, onLocalSourceStatusChange, refreshArchiveSourceOptions } from "./sourceSelector";
 import { refreshCurrentArchive } from "./dayEdit";
@@ -155,9 +155,15 @@ const watchers: (() => void)[] = [];
  * Used both for a job this page just started and for one found already running,
  * so a reattached scan looks exactly like one you watched from the beginning.
  */
-function followJob(job: JobRecord, line: HTMLElement, busy: HTMLButtonElement | null, onDone: () => void): void {
+function followJob(
+  job: JobRecord,
+  line: HTMLElement,
+  busy: HTMLButtonElement | HTMLButtonElement[] | null,
+  onDone: () => void,
+): void {
   line.hidden = false;
-  if (busy) busy.disabled = true;
+  const busyButtons = busy ? (Array.isArray(busy) ? busy : [busy]) : [];
+  for (const button of busyButtons) button.disabled = true;
   const stop = watchJob(job.id, (j) => {
     const p = j.progress;
     line.textContent =
@@ -168,7 +174,7 @@ function followJob(job: JobRecord, line: HTMLElement, busy: HTMLButtonElement | 
           : (p.message ?? ui.settings.finished);
     if (j.status !== "running" && j.status !== "queued") {
       stop();
-      if (busy) busy.disabled = false;
+      for (const button of busyButtons) button.disabled = false;
       onDone();
     }
   });
@@ -409,11 +415,13 @@ function librarySection(archive: ArchiveStatus | null): HTMLElement {
     sections: row(ui.settings.sections, ""),
     schema: row(ui.settings.schema, ""),
   };
-  body.append(note, ...Object.values(rows));
+  const rowsCard = group(...Object.values(rows));
+  body.append(note, rowsCard);
 
   const update = (next: ArchiveStatus | null) => {
     const signedIn = Boolean(next?.signedIn);
     note.hidden = signedIn;
+    rowsCard.hidden = !signedIn;
     for (const r of Object.values(rows)) r.hidden = !signedIn;
     if (!next?.signedIn) return;
     setRowValue(rows.photos, num(next.totals.photos));
@@ -439,7 +447,7 @@ function librarySection(archive: ArchiveStatus | null): HTMLElement {
 function photosFolderSection(): HTMLElement {
   const s = section(ui.setup.folderTitle);
   const body = s.querySelector(".set-body")!;
-  body.appendChild(createFolderPanel("").root);
+  body.appendChild(card(createFolderPanel("").root));
   body.appendChild(el<HTMLParagraphElement>(`<p class="set-note">${ui.settings.photosFolderNote}</p>`));
   return s;
 }
@@ -456,7 +464,6 @@ function scanSection(status: SyncStatus): HTMLElement {
   const body = s.querySelector(".set-body")!;
 
   const lastScan = row(ui.settings.lastScanned, relative(status.lastScanAt));
-  body.appendChild(lastScan);
 
   const modeRow = el<HTMLDivElement>(`<div class="set-row"><span>${ui.settings.whatToScan}</span></div>`);
   const mode = el<HTMLSelectElement>(`
@@ -467,7 +474,6 @@ function scanSection(status: SyncStatus): HTMLElement {
     </select>
   `);
   modeRow.appendChild(mode);
-  body.appendChild(modeRow);
 
   const range = el<HTMLDivElement>(`
     <div class="set-scan-range" hidden>
@@ -475,10 +481,9 @@ function scanSection(status: SyncStatus): HTMLElement {
       <label class="set-scan-field"><span>${ui.common.to}</span><input type="month" name="to" /></label>
     </div>
   `);
-  body.appendChild(range);
 
   const note = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
-  body.appendChild(note);
+  body.appendChild(card(lastScan, modeRow, range, note));
 
   // Said plainly because it is the one surprise in how scanning works: a run
   // only reaps photos deleted from OneDrive inside the folders it listed, so
@@ -760,26 +765,38 @@ function localSourceCard(
         manualCheck = false;
       });
   });
-  const scan = button(
-    ui.settings.localSourceScan,
-    () => {
-      progress.hidden = false;
-      progress.textContent = ui.common.starting;
-      void startLocalScan(source.sourceId)
-        .then((job) =>
-          followJob(job, progress, scan, afterScan),
-        )
-        .catch((error: Error) => {
-          progress.textContent = error.message;
-          scan.disabled = false;
-        });
-    },
+  const runScan = (mode: "incremental" | "full") => {
+    progress.hidden = false;
+    progress.textContent = ui.common.starting;
+    scanIncremental.disabled = true;
+    scanFull.disabled = true;
+    void startLocalScan(source.sourceId, mode)
+      .then((job) =>
+        followJob(job, progress, [scanIncremental, scanFull], afterScan),
+      )
+      .catch((error: Error) => {
+        progress.textContent = error.message;
+        scanIncremental.disabled = false;
+        scanFull.disabled = false;
+      });
+  };
+  const scanIncremental = button(
+    ui.settings.localSourceScanIncremental,
+    () => runScan("incremental"),
     "primary",
   );
-  const remove = button(ui.settings.localSourceRemove, () => {
-    confirmation.hidden = !confirmation.hidden;
-  });
-  actions.append(check, scan, remove);
+  const scanFull = button(
+    ui.settings.localSourceScanFull,
+    () => runScan("full"),
+  );
+  const remove = button(
+    ui.settings.localSourceRemove,
+    () => {
+      confirmation.hidden = !confirmation.hidden;
+    },
+    "danger",
+  );
+  actions.append(check, scanIncremental, scanFull, remove);
   card.appendChild(actions);
 
   const confirmation = el<HTMLDivElement>(`<div class="set-source-confirm" hidden></div>`);
@@ -824,20 +841,15 @@ function localSourcesSection(initialSources: LocalSourceOption[]): HTMLElement {
   const pathLabel = el<HTMLSpanElement>(`<span></span>`);
   pathLabel.textContent = ui.settings.localSourcePath;
   pathField.append(pathLabel, addPath);
-  body.appendChild(pathField);
-
   const nameInput = el<HTMLInputElement>(`<input type="text" class="set-select set-source-name" autocomplete="off" />`);
   const nameField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
   const nameLabel = el<HTMLSpanElement>(`<span></span>`);
   nameLabel.textContent = ui.settings.localSourceLabel;
   nameField.append(nameLabel, nameInput);
-  body.appendChild(nameField);
 
   const addNote = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
   addNote.textContent = ui.settings.localSourceAddNote;
-  body.appendChild(addNote);
   const addStatus = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
-  body.appendChild(addStatus);
 
   const addActions = el<HTMLDivElement>(`<div class="set-actions set-source-actions"></div>`);
   const choose = button(ui.settings.localSourceChooseFolder, () => {
@@ -876,7 +888,7 @@ function localSourcesSection(initialSources: LocalSourceOption[]): HTMLElement {
     "primary",
   );
   addActions.appendChild(add);
-  body.appendChild(addActions);
+  body.appendChild(card(pathField, nameField, addNote, addStatus, addActions));
 
   const list = el<HTMLDivElement>(`<div class="set-source-list"></div>`);
   body.appendChild(list);
@@ -955,7 +967,6 @@ function proxySection(): HTMLElement {
     </div>
   `);
   const detectedLabel = sysRow.querySelector<HTMLSpanElement>(".set-proxy-detected")!;
-  body.appendChild(sysRow);
 
   const aiRow = el<HTMLDivElement>(`<div class="set-row"><span>${ui.settings.proxyAi}</span></div>`);
   const aiMode = el<HTMLSelectElement>(`
@@ -966,7 +977,6 @@ function proxySection(): HTMLElement {
     </select>
   `);
   aiRow.appendChild(aiMode);
-  body.appendChild(aiRow);
 
   const aiUrlField = el<HTMLLabelElement>(`
     <label class="set-scan-field set-key-field" hidden>
@@ -975,7 +985,6 @@ function proxySection(): HTMLElement {
     </label>
   `);
   const aiUrlInput = aiUrlField.querySelector<HTMLInputElement>('input[name="ai-url"]')!;
-  body.appendChild(aiUrlField);
 
   const graphRow = el<HTMLDivElement>(`<div class="set-row"><span>${ui.settings.proxyGraph}</span></div>`);
   const graphMode = el<HTMLSelectElement>(`
@@ -986,7 +995,6 @@ function proxySection(): HTMLElement {
     </select>
   `);
   graphRow.appendChild(graphMode);
-  body.appendChild(graphRow);
 
   const graphUrlField = el<HTMLLabelElement>(`
     <label class="set-scan-field set-key-field" hidden>
@@ -995,10 +1003,9 @@ function proxySection(): HTMLElement {
     </label>
   `);
   const graphUrlInput = graphUrlField.querySelector<HTMLInputElement>('input[name="graph-url"]')!;
-  body.appendChild(graphUrlField);
 
   const note = el<HTMLParagraphElement>(`<p class="set-note">${ui.settings.proxyNote}</p>`);
-  body.appendChild(note);
+  body.append(card(sysRow, aiRow, aiUrlField, graphRow, graphUrlField), note);
 
   const status = el<HTMLDivElement>(`<div class="set-progress" hidden></div>`);
 
@@ -1087,8 +1094,7 @@ function syncSection(status: SyncStatus): HTMLElement {
 
   const checked = row(ui.settings.lastChecked, relative(status.checkedAt));
   const synced = row(ui.settings.lastSynced, relative(status.syncedAt));
-  body.appendChild(checked);
-  body.appendChild(synced);
+  body.appendChild(group(checked, synced));
 
   const progress = el<HTMLDivElement>(`<div class="set-progress" hidden></div>`);
 
@@ -1147,7 +1153,6 @@ function syncSection(status: SyncStatus): HTMLElement {
   // undone on the next visit; `settings` is absent from an older server.
   box.checked = status.settings?.autoSyncOnLaunch ?? true;
   box.addEventListener("change", () => void saveSyncSettings({ autoSyncOnLaunch: box.checked }));
-  body.appendChild(auto);
 
   const every = el<HTMLDivElement>(`<div class="set-row"><span>${ui.settings.checkEvery}</span></div>`);
   const pick = document.createElement("select");
@@ -1161,14 +1166,14 @@ function syncSection(status: SyncStatus): HTMLElement {
   pick.value = String(status.settings?.intervalMinutes ?? 0);
   pick.addEventListener("change", () => void saveSyncSettings({ intervalMinutes: Number(pick.value) }));
   every.appendChild(pick);
-  body.appendChild(every);
+  body.appendChild(group(auto, every));
   return s;
 }
 
 function offlineSection(status: SyncStatus): HTMLElement {
   const s = section(ui.settings.kept);
   const body = s.querySelector(".set-body")!;
-  const list = el<HTMLDivElement>(`<div class="set-pins"></div>`);
+  const list = el<HTMLDivElement>(`<div class="set-pins set-group"></div>`);
   body.appendChild(list);
 
   const renderPins = (pins: SyncStatus["pins"]) => {
@@ -1254,7 +1259,7 @@ function aboutSection(archive: ArchiveStatus | null): HTMLElement {
   tagline.textContent = ui.settings.aboutTagline;
   text.append(chips, tagline);
   head.append(mark, text);
-  body.appendChild(head);
+  body.appendChild(card(head));
 
   if (server) {
     void checkHealth()
@@ -1265,11 +1270,15 @@ function aboutSection(archive: ArchiveStatus | null): HTMLElement {
   }
 
   const updater = window.electronAPI?.updates;
-  if (updater) body.appendChild(updateRow(updater));
+  if (updater) body.appendChild(group(updateRow(updater)));
 
   body.appendChild(el(`<h3 class="set-subhead"></h3>`) as HTMLElement).textContent = ui.settings.notices;
-  body.appendChild(licenceBlock("notices", ui.settings.noticesThirdParty, ui.settings.noticesThirdPartyHint));
-  body.appendChild(licenceBlock("license", ui.settings.noticesLicense, ui.settings.noticesLicenseHint));
+  body.appendChild(
+    group(
+      licenceBlock("notices", ui.settings.noticesThirdParty, ui.settings.noticesThirdPartyHint),
+      licenceBlock("license", ui.settings.noticesLicense, ui.settings.noticesLicenseHint),
+    ),
+  );
 
   body.appendChild(el(`<h3 class="set-subhead"></h3>`) as HTMLElement).textContent = ui.settings.dataSources;
   // CC BY 4.0 asks for credit "as suitable for your medium", so the credit is a
@@ -1327,11 +1336,9 @@ function appearanceSection(): HTMLElement {
 
   const theme = el<HTMLDivElement>(`<div class="set-row"><span>${ui.theme.label}</span></div>`);
   theme.appendChild(renderThemeControl());
-  body.appendChild(theme);
 
   const density = el<HTMLDivElement>(`<div class="set-row"><span>${ui.album.gridDensity}</span></div>`);
   density.appendChild(renderDensityControl());
-  body.appendChild(density);
 
   // One setting for the interface and the archive's own text — captions, day
   // pages, trips. That text needs translating from Generate first; anything
@@ -1343,11 +1350,10 @@ function appearanceSection(): HTMLElement {
   // settling this browser's answer.
   const language = el<HTMLDivElement>(`<div class="set-row"><span>${ui.language.label}</span></div>`);
   language.appendChild(renderContentLanguageControl(ui.language.label));
-  body.appendChild(language);
 
   const sidebar = el<HTMLDivElement>(`<div class="set-row"><span>${ui.settings.sidebarWidth}</span></div>`);
   sidebar.appendChild(button(ui.common.reset, resetSidebarWidth));
-  body.appendChild(sidebar);
+  body.appendChild(group(theme, density, language, sidebar));
   return s;
 }
 
@@ -1403,10 +1409,12 @@ function notifySection(): HTMLElement {
   const problem = el<HTMLParagraphElement>(`<p class="set-note tone-warn" hidden></p>`);
   const testNote = el<HTMLParagraphElement>(`<p class="set-note" hidden></p>`);
   const testActions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
-  const test = button(ui.settings.notifyTest, () => void runTest(), "primary");
+  const test = button(ui.settings.notifyTest, () => void runTest());
   testActions.appendChild(test);
 
-  body.append(success.wrap, failures.wrap, testActions, testNote, problem);
+  const switches = group(success.wrap, failures.wrap);
+  switches.hidden = true;
+  body.append(switches, testActions, testNote, problem);
 
   // Fetched rather than known: these switches are facts about the server, and
   // a row drawn before it answers is a control that cannot work (the rule
@@ -1414,6 +1422,7 @@ function notifySection(): HTMLElement {
   let saved: ConfigStatus | null = null;
   const apply = (next: ConfigStatus) => {
     saved = next;
+    switches.hidden = false;
     success.wrap.hidden = failures.wrap.hidden = false;
     success.box.checked = next.notify.success;
     failures.box.checked = next.notify.failures;
@@ -1619,7 +1628,8 @@ function remoteSection(): HTMLElement {
   logRow.hidden = true;
   const openWarn = el<HTMLParagraphElement>(`<p class="set-note tone-warn" hidden>${ui.settings.remoteOpen}</p>`);
   const savedWarn = el<HTMLParagraphElement>(`<p class="set-note tone-warn" hidden>${ui.settings.remoteSaved}</p>`);
-  body.append(reach, hostRow, passRow, logRow, openWarn, savedWarn);
+  const infoCard = group(hostRow, passRow, logRow);
+  body.append(reach, infoCard, openWarn, savedWarn);
 
   const exposedLabel = el<HTMLLabelElement>(
     `<label class="set-check" hidden><input type="checkbox"><span>${ui.settings.remoteExpose}</span></label>`,
@@ -1744,7 +1754,7 @@ function remoteSection(): HTMLElement {
 
   // The firewall row joins the same list as the log file, not a card of its
   // own: same component, same group, directly under the file path.
-  body.insertBefore(firewallRow, openWarn);
+  infoCard.appendChild(firewallRow);
   body.insertBefore(firewallProblem, openWarn);
   body.insertBefore(firewallOutput, openWarn);
 
@@ -1782,7 +1792,7 @@ function remoteSection(): HTMLElement {
 
   const progress = el<HTMLParagraphElement>(`<p class="set-note" hidden></p>`);
   const problem = el<HTMLParagraphElement>(`<p class="set-note tone-warn" hidden></p>`);
-  body.append(exposedLabel, keyField, keyActions, restartActions, progress, problem);
+  body.append(card(exposedLabel, keyField), keyActions, restartActions, progress, problem);
 
   const apply = (status: RemoteAccessStatus | null) => {
     if (!status) return;

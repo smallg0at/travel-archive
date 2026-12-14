@@ -15,6 +15,20 @@ export function section(title: string): HTMLElement {
   return node;
 }
 
+/** A grouped card list: tightly stacked rows inside one rounded Fluent surface. */
+export function group(...children: (HTMLElement | null | undefined)[]): HTMLElement {
+  const node = el<HTMLElement>(`<div class="set-group"></div>`);
+  for (const child of children) if (child) node.appendChild(child);
+  return node;
+}
+
+/** A single padded Fluent SettingsCard for forms and multi-line content. */
+export function card(...children: (HTMLElement | null | undefined)[]): HTMLElement {
+  const node = el<HTMLElement>(`<div class="set-card"></div>`);
+  for (const child of children) if (child) node.appendChild(child);
+  return node;
+}
+
 /** A label and a value, side by side. */
 export function row(label: string, value: string): HTMLElement {
   const node = el<HTMLDivElement>(`<div class="set-row"><span></span><b></b></div>`);

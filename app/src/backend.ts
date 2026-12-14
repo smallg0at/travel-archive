@@ -502,9 +502,11 @@ export function checkLocalSource(sourceId: string): Promise<LocalSourceResolutio
   return post<LocalSourceResolution>("/sources/local/resolve", { sourceId, volumeRoots: [] });
 }
 
+export type LocalScanMode = "incremental" | "full";
+
 /** Explicit user action. The server resolves this source, then scans only it. */
-export function startLocalScan(sourceId: string): Promise<JobRecord> {
-  return post<JobRecord>("/jobs/local-scan", { sourceId });
+export function startLocalScan(sourceId: string, mode: LocalScanMode = "incremental"): Promise<JobRecord> {
+  return post<JobRecord>("/jobs/local-scan", { sourceId, mode });
 }
 
 /**

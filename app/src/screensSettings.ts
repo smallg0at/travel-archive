@@ -20,7 +20,7 @@ import {
   type ScreensStatus,
 } from "./backend";
 import { providerChoice } from "./providerChoice";
-import { button, row, section, setRowValue } from "./settingsUi";
+import { button, group, row, section, setRowValue } from "./settingsUi";
 import {
   forgetScreenCaptions,
   onScreenCaptions,
@@ -85,7 +85,6 @@ export function screensSection(): HTMLElement {
   keyForm.append(pass, pass2, mismatch, keyActions);
   const keyResult = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
   keyBox.append(keyWarning, keyForm, keyResult);
-  body.append(keyRow, keyNote, keyBox);
 
   // ---------------------------------------------------------------------
   // The reading side: what this device can open, and what it takes.
@@ -93,10 +92,9 @@ export function screensSection(): HTMLElement {
   const deviceRow = row(ui.generate.screensOnDevice, "…");
   deviceRow.classList.add("set-row-action");
   const unlock = button(ui.generate.screensUnlock, () => {});
-  const forget = button(ui.generate.screensForget, () => {}, "");
+  const forget = button(ui.generate.screensForget, () => {}, "danger");
   forget.hidden = true;
   deviceRow.append(unlock, forget);
-  body.appendChild(deviceRow);
 
   const unlockBox = el<HTMLDivElement>(`<div class="set-box" hidden></div>`);
   const unlockForm = el<HTMLDivElement>(`<div class="set-box-form"></div>`);
@@ -120,7 +118,6 @@ export function screensSection(): HTMLElement {
   unlockForm.append(unlockPass, rememberRow, unlockActions);
   const unlockResult = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
   unlockBox.append(unlockForm, unlockResult);
-  body.appendChild(unlockBox);
 
   // Forgetting is not a toggle: it drops the key this device holds, and if the
   // passphrase is not remembered elsewhere the descriptions go back behind a
@@ -133,10 +130,9 @@ export function screensSection(): HTMLElement {
   const forgetCancel = button(ui.common.cancel, () => {
     forgetBox.hidden = true;
   });
-  const forgetYes = button(ui.generate.screensForgetYes, () => void doForget(), "primary");
+  const forgetYes = button(ui.generate.screensForgetYes, () => void doForget(), "danger");
   forgetActions.append(forgetCancel, forgetYes);
   forgetBox.append(forgetNote, forgetActions);
-  body.appendChild(forgetBox);
 
   // ---------------------------------------------------------------------
   // The service: the same chooser the archive's own model uses, over the
@@ -154,7 +150,7 @@ export function screensSection(): HTMLElement {
     note: ui.generate.screensServiceNote,
     unknownService: ui.generate.screensServiceUnset,
   });
-  body.appendChild(choice.el);
+  body.append(group(keyRow, keyNote, keyBox, deviceRow, unlockBox, forgetBox), choice.el);
 
   // ---------------------------------------------------------------------
   // Painting

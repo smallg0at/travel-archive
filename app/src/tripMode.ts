@@ -32,6 +32,7 @@ import {
   watchJob,
 } from "./backend";
 import { activeLocalSourceId, canGenerateForCurrentArchive, currentArchiveSourceKey } from "./archiveSource";
+import { icon } from "./icons";
 import { SUMMARY_MIN_PHOTOS } from "@travel-archive/shared";
 import { fmtDateTime, num, ui } from "./i18n";
 import { claimRefresh, jobLabel } from "./activity";
@@ -140,38 +141,53 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
 
   const panel = el<HTMLElement>(`
     <section class="job-panel">
-      <div class="job-tabs">
-        <button type="button" data-mode="trip" class="active">${ui.generate.tabs.trip}</button>
-        <button type="button" data-mode="analyze">${ui.generate.tabs.analyze}</button>
-        <button type="button" data-mode="organize">${ui.generate.tabs.organize}</button>
-        <button type="button" data-mode="translate">${ui.generate.tabs.translate}</button>
-        <button type="button" data-mode="screens">${ui.generate.tabs.screens}</button>
+      <div class="job-tabs" role="tablist">
+        <button type="button" role="tab" data-mode="trip" class="active">${ui.generate.tabs.trip}</button>
+        <button type="button" role="tab" data-mode="analyze">${ui.generate.tabs.analyze}</button>
+        <button type="button" role="tab" data-mode="organize">${ui.generate.tabs.organize}</button>
+        <button type="button" role="tab" data-mode="translate">${ui.generate.tabs.translate}</button>
+        <button type="button" role="tab" data-mode="screens">${ui.generate.tabs.screens}</button>
       </div>
 
       <form class="job-form" data-mode="trip">
         <p class="job-note">${ui.generate.tripNoteHtml}</p>
         <div class="job-row"></div>
         <label class="job-field"><span>${ui.generate.notes}</span><textarea rows="3" name="notes" placeholder="${ui.generate.notesPlaceholder}"></textarea></label>
-        <label class="job-field"><span>${ui.generate.documents}</span><input type="file" name="documents" multiple accept=".txt,.md,.markdown" /></label>
+        <div class="job-field job-documents-field">
+          <span>${ui.generate.documents}</span>
+          <div class="job-file-picker">
+            <input type="file" class="job-file-input" name="documents" multiple accept=".txt,.md,.markdown" />
+            <span class="job-file-icon" aria-hidden="true">${icon("export", 18)}</span>
+            <span class="job-file-label"></span>
+            <button type="button" class="job-file-clear" hidden aria-label="${ui.generate.documentsClear}" title="${ui.generate.documentsClear}">${icon("close", 14)}</button>
+            <button type="button" class="job-file-choose job-btn job-btn-secondary">${ui.generate.documentsChoose}</button>
+          </div>
+        </div>
         <label class="job-check">
           <input type="checkbox" name="allowMissing" />
           <span>${ui.generate.tripAllowMissing}</span>
         </label>
-        <button type="button" class="job-trip-estimate" hidden>${ui.generate.localTripEstimate}</button>
-        <p class="job-note job-trip-plan" hidden></p>
         <label class="job-check local-ai-confirm" hidden>
           <input type="checkbox" name="externalAiConfirm" />
           <span>${ui.generate.localAiConfirm}</span>
         </label>
-        <button type="submit">${ui.generate.writeNarrative}</button>
-        <!-- Below the controls, at the owner's request: the form is the tool,
-             the suggestions a list to work through under it. -->
-        <div class="trip-suggestions" hidden></div>
+        <div class="job-actions">
+          <div class="job-actions-secondary">
+            <button type="button" class="job-trip-estimate job-btn job-btn-secondary" hidden>${ui.generate.localTripEstimate}</button>
+            <p class="job-note job-trip-plan job-info-bar" hidden></p>
+          </div>
+          <div class="job-actions-primary">
+            <button type="submit" class="job-btn job-btn-primary">${ui.generate.writeNarrative}</button>
+          </div>
+        </div>
       </form>
+      <!-- Below the controls, at the owner's request: the form is the tool,
+           the suggestions a list to work through under it. -->
+      <div class="trip-suggestions" hidden></div>
 
       <form class="job-form" data-mode="analyze" hidden>
         <div class="job-row"></div>
-        <p class="job-note">${ui.generate.analyzeNoteHtml}</p>
+        <p class="job-note job-info-bar job-analyze-note">${ui.generate.analyzeNoteHtml}</p>
         <label class="job-check job-batch-option">
           <input type="checkbox" name="batch" />
           <span>${ui.generate.batchLabel}</span>
@@ -180,9 +196,13 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
           <input type="checkbox" name="externalAiConfirm" />
           <span>${ui.generate.localAiConfirm}</span>
         </label>
-        <div class="job-buttons">
-          <button type="button" class="job-estimate">${ui.generate.estimateCost}</button>
-          <button type="submit">${ui.generate.analyze}</button>
+        <div class="job-actions">
+          <div class="job-actions-secondary">
+            <button type="button" class="job-estimate job-btn job-btn-secondary">${ui.generate.estimateCost}</button>
+          </div>
+          <div class="job-actions-primary">
+            <button type="submit" class="job-btn job-btn-primary">${ui.generate.analyze}</button>
+          </div>
         </div>
         <div class="job-plan job-batches" hidden></div>
       </form>
@@ -203,8 +223,10 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
             <span>${ui.generate.includeUnchanged}</span>
           </label>
         </div>
-        <div class="job-buttons">
-          <button type="button" class="job-preview">${ui.generate.findDays}</button>
+        <div class="job-actions">
+          <div class="job-actions-primary">
+            <button type="button" class="job-preview job-btn job-btn-primary">${ui.generate.findDays}</button>
+          </div>
         </div>
         <div class="job-plan" hidden></div>
       </form>
@@ -221,11 +243,15 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
             <select name="translate-scope" class="job-select"></select>
           </label>
         </div>
-        <div class="job-buttons">
-          <button type="button" class="job-estimate">${ui.generate.estimate}</button>
-          <button type="submit">${ui.generate.translate}</button>
+        <div class="job-actions">
+          <div class="job-actions-secondary">
+            <button type="button" class="job-estimate job-btn job-btn-secondary">${ui.generate.estimate}</button>
+          </div>
+          <div class="job-actions-primary">
+            <button type="submit" class="job-btn job-btn-primary">${ui.generate.translate}</button>
+          </div>
         </div>
-        <p class="job-note job-translate-plan" hidden></p>
+        <p class="job-note job-translate-plan job-info-bar" hidden></p>
       </form>
 
       <!-- Describing the screenshots nobody has vouched for. A tab here rather
@@ -237,26 +263,30 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
         <div class="job-row job-scope">
           <label class="job-field">
             <span>${ui.generate.screensService}</span>
-            <span class="job-screens-service"></span>
+            <span class="job-screens-service job-readonly-value"></span>
           </label>
         </div>
         <div class="job-row job-scope">
           <label class="job-field">
             <span>${ui.generate.screensPassphrase}</span>
-            <span class="job-screens-key"></span>
+            <span class="job-screens-key job-readonly-value"></span>
           </label>
         </div>
-        <p class="job-note job-screens-state"></p>
-        <div class="job-buttons">
-          <button type="submit">${ui.generate.screensStart}</button>
+        <p class="job-note job-screens-state job-info-bar"></p>
+        <div class="job-actions">
+          <div class="job-actions-primary">
+            <button type="submit" class="job-btn job-btn-primary">${ui.generate.screensStart}</button>
+          </div>
         </div>
       </form>
 
       <div class="job-progress" hidden>
-        <div class="job-phase"></div>
+        <div class="job-progress-head">
+          <div class="job-phase"></div>
+          <button type="button" class="job-cancel job-btn job-btn-secondary">${ui.common.cancel}</button>
+        </div>
         <div class="job-bar"><div class="job-bar-fill"></div></div>
         <pre class="job-log"></pre>
-        <button type="button" class="job-cancel">${ui.common.cancel}</button>
       </div>
     </section>
   `);
@@ -293,9 +323,14 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
   }
 
   panel.querySelectorAll<HTMLButtonElement>(".job-tabs button").forEach((tab) => {
+    tab.setAttribute("aria-selected", String(tab.classList.contains("active")));
     tab.addEventListener("click", () => {
-      panel.querySelectorAll(".job-tabs button").forEach((b) => b.classList.remove("active"));
+      panel.querySelectorAll<HTMLButtonElement>(".job-tabs button").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       tab.classList.add("active");
+      tab.setAttribute("aria-selected", "true");
       panel.querySelectorAll<HTMLFormElement>(".job-form").forEach((f) => {
         f.hidden = f.dataset.mode !== tab.dataset.mode;
       });
@@ -316,9 +351,13 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
     if (!warning) {
       warning = document.createElement("p");
       warning.className = "job-note job-local-ai-needed";
-      const submit = form.querySelector('button[type="submit"]');
-      if (submit) form.insertBefore(warning, submit);
-      else form.appendChild(warning);
+      const actions = form.querySelector<HTMLElement>(".job-actions");
+      if (actions) form.insertBefore(warning, actions);
+      else {
+        const submit = form.querySelector('button[type="submit"]');
+        if (submit) form.insertBefore(warning, submit);
+        else form.appendChild(warning);
+      }
     }
     warning.hidden = accepted;
     warning.textContent = accepted ? "" : ui.generate.localAiNeeded;
@@ -326,8 +365,26 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
   };
 
   const tripForm = panel.querySelector<HTMLFormElement>('.job-form[data-mode="trip"]')!;
+  const documentsInput = tripForm.querySelector<HTMLInputElement>('input[name="documents"]')!;
+  const documentsLabel = tripForm.querySelector<HTMLElement>(".job-file-label")!;
+  const documentsChoose = tripForm.querySelector<HTMLButtonElement>(".job-file-choose")!;
+  const documentsClear = tripForm.querySelector<HTMLButtonElement>(".job-file-clear")!;
+  const paintDocuments = (): void => {
+    const names = [...(documentsInput.files ?? [])].map((file) => file.name);
+    documentsLabel.textContent = names.length ? names.join(", ") : ui.generate.documentsEmpty;
+    documentsLabel.classList.toggle("is-empty", names.length === 0);
+    documentsLabel.title = names.join(", ");
+    documentsClear.hidden = names.length === 0;
+  };
+  documentsChoose.addEventListener("click", () => documentsInput.click());
+  documentsInput.addEventListener("change", paintDocuments);
+  documentsClear.addEventListener("click", () => {
+    documentsInput.value = "";
+    paintDocuments();
+  });
+  paintDocuments();
   if (!localMode) {
-    mountTripSuggestions(tripForm.querySelector<HTMLElement>(".trip-suggestions")!, {
+    mountTripSuggestions(panel.querySelector<HTMLElement>(".trip-suggestions")!, {
       fill: (from, to, name) => {
         tripForm.querySelector<HTMLInputElement>('input[name="from"]')!.value = from;
         tripForm.querySelector<HTMLInputElement>('input[name="to"]')!.value = to;
@@ -437,7 +494,7 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
       });
     batchBox.replaceChildren(lead, ...rows);
     if (batches.some((b) => !b.collectedAt && b.state === "succeeded")) {
-      const collect = el<HTMLButtonElement>(`<button type="button">${ui.generate.collectNow}</button>`);
+      const collect = el<HTMLButtonElement>(`<button type="button" class="job-btn job-btn-secondary job-collect">${ui.generate.collectNow}</button>`);
       collect.addEventListener("click", () => void start(() => startCollect()));
       batchBox.appendChild(collect);
     }
@@ -546,9 +603,11 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
       }
 
       const ticked = () => [...list.querySelectorAll<HTMLInputElement>("input:checked")].map((i) => i.value);
-      const actions = el<HTMLDivElement>(`<div class="job-buttons"></div>`);
-      const none = el<HTMLButtonElement>(`<button type="button">${ui.generate.selectNone}</button>`);
-      const go = el<HTMLButtonElement>(`<button type="button" class="job-go"></button>`);
+      const actions = el<HTMLDivElement>(`<div class="job-actions job-plan-actions"></div>`);
+      const secondary = el<HTMLDivElement>(`<div class="job-actions-secondary"></div>`);
+      const primary = el<HTMLDivElement>(`<div class="job-actions-primary"></div>`);
+      const none = el<HTMLButtonElement>(`<button type="button" class="job-btn job-btn-secondary">${ui.generate.selectNone}</button>`);
+      const go = el<HTMLButtonElement>(`<button type="button" class="job-go job-btn job-btn-primary"></button>`);
       const label = () => {
         const n = ticked().length;
         go.textContent = n === 0 ? ui.generate.nothingSelected : ui.generate.summarise(n);
@@ -562,7 +621,9 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
       });
       list.addEventListener("change", label);
       go.addEventListener("click", () => runSelected(ticked()));
-      actions.append(none, go);
+      secondary.appendChild(none);
+      primary.appendChild(go);
+      actions.append(secondary, primary);
       planBox.appendChild(actions);
       label();
     } catch (err) {
