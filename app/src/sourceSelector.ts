@@ -1,5 +1,5 @@
 import type { ArchiveIndexFile } from "@travel-archive/shared";
-import { canWrite, fetchLocalArchiveFile, isLocalMachine, listLocalSources, resolveLocalSource } from "./backend";
+import { canWrite, checkLocalSource, fetchLocalArchiveFile, isLocalMachine, listLocalSources } from "./backend";
 import type { LocalSourceOption } from "./backend";
 import {
   archiveSourceKey,
@@ -15,10 +15,13 @@ import {
   allSourcesCount,
   indexPhotoCount,
   localSourcePathHint,
+  selectedSourcePresence,
   type SourceMenuStatus,
 } from "./sourceMenuModel";
 
 const COUNT_TTL_MS = 30_000;
+const STATUS_POLL_MS = 8_000;
+const STATUS_FORCE_TTL_MS = 2_000;
 
 const SOURCE_ICON_PATHS = {
   cloud:
@@ -50,6 +53,12 @@ let countsAt = 0;
 let statuses = new Map<string, SourceMenuStatus>();
 let pendingCounts: Promise<void> | null = null;
 let pendingStatuses: Promise<void> | null = null;
+let statusesQueued = false;
+let lastStatusAt = 0;
+let statusTimer: number | null = null;
+let monitorListenersAttached = false;
+const statusListeners = new Set<() => void>();
+let notice: HTMLDivElement | null = null;
 
 let menu: HTMLDivElement | null = null;
 let openTrigger: HTMLButtonElement | null = null;
@@ -109,41 +118,132 @@ function describeSource(key: string): DisplaySource {
   };
 }
 
-function renderTrigger(host: HTMLElement, source: DisplaySource): void {
+interface SelectedPresence {
+  status: "offline" | "ambiguous";
+  short: string;
+  long: string;
+  notice: string;
+}
+
+function presenceForSelected(key: string): SelectedPresence | null {
+  const selected = selectedSourcePresence(key, localSourceOptions, statuses);
+  if (!selected) return null;
+  const labels = selected.sourceIds.map((id) => localSourceOptions.find((source) => source.sourceId === id)?.label ?? id);
+  if (selected.local) {
+    const label = labels[0];
+    const short = selected.status === "offline" ? ui.nav.sourceOffline : ui.nav.sourceAmbiguousShort;
+    const notice =
+      selected.status === "offline"
+        ? ui.nav.sourceOfflineBanner(label)
+        : ui.nav.sourceAmbiguousBanner(label);
+    return { status: selected.status, short, long: notice, notice };
+  }
+  const long = selected.sourceIds
+    .map((id) => {
+      const label = localSourceOptions.find((source) => source.sourceId === id)?.label ?? id;
+      const status = statuses.get(id);
+      return `${label} ${status === "ambiguous" ? ui.settings.localSourceAmbiguous : ui.settings.localSourceOffline}`;
+    })
+    .join("; ");
+  return { status: selected.status, short: "", long, notice: ui.nav.sourcePartialBanner(labels.join("、")) };
+}
+
+function createTrigger(host: HTMLElement): HTMLButtonElement {
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "source-trigger";
-  trigger.dataset.sourceKey = source.key;
   trigger.setAttribute("aria-haspopup", "menu");
   trigger.setAttribute("aria-expanded", "false");
-  trigger.setAttribute("aria-label", `${ui.nav.sourceLabel}: ${source.label}`);
-  trigger.title = source.label;
-  trigger.innerHTML = `<span class="source-trigger-icon">${sourceIcon(source.kind, "source-svg")}</span><span class="source-trigger-name"></span>${icon("twisty", 12, "source-trigger-chevron")}`;
-  trigger.querySelector(".source-trigger-name")!.textContent = source.label;
+  trigger.innerHTML = `<span class="source-trigger-icon"></span><span class="source-trigger-name"></span><span class="source-trigger-status" hidden></span>${icon("twisty", 12, "source-trigger-chevron")}`;
   trigger.addEventListener("click", (event) => {
     event.stopPropagation();
     if (openTrigger === trigger && menu && !menu.hidden) closeMenu();
-    else openMenu(trigger, source.key);
+    else openMenu(trigger, effectiveSelectedKey());
   });
   trigger.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      openMenu(trigger, source.key);
+      openMenu(trigger, effectiveSelectedKey());
     }
   });
   host.appendChild(trigger);
+  return trigger;
+}
+
+function paintTrigger(trigger: HTMLButtonElement, source: DisplaySource): void {
+  const presence = presenceForSelected(source.key);
+  trigger.dataset.sourceKey = source.key;
+  trigger.dataset.status = presence?.status ?? "online";
+  if (trigger.dataset.sourceKind !== source.kind) {
+    trigger.dataset.sourceKind = source.kind;
+    trigger.querySelector(".source-trigger-icon")!.innerHTML = sourceIcon(source.kind, "source-svg");
+  }
+  trigger.querySelector(".source-trigger-name")!.textContent = source.label;
+  const status = trigger.querySelector<HTMLElement>(".source-trigger-status")!;
+  status.hidden = !presence;
+  // A dot keeps short source names readable in the 230px sidebar; the
+  // accessible label, tooltip, menu row and inline notice carry the words.
+  status.textContent = "";
+  status.classList.toggle("is-dot-only", !!presence);
+  trigger.setAttribute(
+    "aria-label",
+    `${ui.nav.sourceLabel}: ${source.label}${presence ? ` · ${presence.long}` : ""}`,
+  );
+  trigger.title = presence ? `${source.label} · ${presence.long}` : source.label;
+  trigger.setAttribute("aria-expanded", String(openTrigger === trigger && !!menu && !menu.hidden));
+}
+
+function ensureNotice(): HTMLDivElement {
+  if (notice) return notice;
+  const node = document.createElement("div");
+  node.id = "local-source-notice";
+  node.className = "server-banner local-source-banner";
+  node.setAttribute("role", "status");
+  node.setAttribute("aria-live", "polite");
+  const text = document.createElement("span");
+  text.className = "server-banner-text";
+  node.appendChild(text);
+  node.hidden = true;
+  let stack = document.getElementById("toasts");
+  if (!stack) {
+    stack = document.createElement("div");
+    stack.id = "toasts";
+    document.body.appendChild(stack);
+  }
+  stack.appendChild(node);
+  notice = node;
+  return node;
+}
+
+function renderPresenceNotice(): void {
+  if (!isLocalMachine || !canWrite()) {
+    if (notice) notice.hidden = true;
+    return;
+  }
+  const presence = presenceForSelected(effectiveSelectedKey());
+  if (!presence) {
+    if (notice) notice.hidden = true;
+    return;
+  }
+  const node = ensureNotice();
+  node.querySelector(".server-banner-text")!.textContent = presence.notice;
+  node.hidden = false;
 }
 
 function render(): void {
   const available = isLocalMachine && canWrite();
-  if (openTrigger) closeMenu(false);
+  if (!available && openTrigger) closeMenu(false);
   for (const slot of document.querySelectorAll<HTMLElement>("[data-source-slot]")) {
     const host = slot.querySelector<HTMLElement>("[data-source-picker-host]");
     slot.hidden = !available;
-    host?.replaceChildren();
-    if (!available || !host) continue;
-    renderTrigger(host, describeSource(effectiveSelectedKey()));
+    if (!available || !host) {
+      host?.replaceChildren();
+      continue;
+    }
+    const trigger = host.querySelector<HTMLButtonElement>(".source-trigger") ?? createTrigger(host);
+    paintTrigger(trigger, describeSource(effectiveSelectedKey()));
   }
+  renderPresenceNotice();
 }
 
 function menuItems(): HTMLButtonElement[] {
@@ -377,25 +477,100 @@ async function loadCounts(sources: LocalSourceOption[]): Promise<void> {
   updateOpenMenu();
 }
 
-async function loadStatuses(sources: LocalSourceOption[]): Promise<void> {
-  await Promise.all(
-    sources.map(async (source) => {
-      try {
-        const result = await resolveLocalSource(source.sourceId);
-        statuses.set(source.sourceId, result.status);
-      } catch {
-        // A missing answer is "unknown", not "offline"; keep the path hint only.
+export function localSourceStatus(sourceId: string): SourceMenuStatus | undefined {
+  return statuses.get(sourceId);
+}
+
+export function onLocalSourceStatusChange(listener: () => void): () => void {
+  statusListeners.add(listener);
+  return () => statusListeners.delete(listener);
+}
+
+/**
+ * Check registered source folders against their recorded mount. This only
+ * stats the folder and its marker on the host; it never scans, never writes
+ * archive data, and never enumerates unrelated volumes.
+ */
+async function refreshSourceStatuses(): Promise<void> {
+  if (!isLocalMachine || !canWrite()) return;
+  if (pendingStatuses) {
+    statusesQueued = true;
+    return pendingStatuses;
+  }
+  const snapshot = [...localSourceOptions];
+  if (!snapshot.length) {
+    const changed = statuses.size > 0;
+    statuses = new Map();
+    lastStatusAt = Date.now();
+    if (changed) {
+      for (const listener of [...statusListeners]) listener();
+      render();
+    }
+    return;
+  }
+  const work = (async () => {
+    const next = new Map<string, SourceMenuStatus>();
+    await Promise.all(
+      snapshot.map(async (source) => {
+        try {
+          const result = await checkLocalSource(source.sourceId);
+          next.set(source.sourceId, result.status);
+        } catch {
+          // A failed network check is unknown, not proof that a folder vanished.
+          next.set(source.sourceId, statuses.get(source.sourceId) ?? "checking");
+        }
+      }),
+    );
+    const currentIds = new Set(localSourceOptions.map((source) => source.sourceId));
+    const applied = new Map([...next].filter(([id]) => currentIds.has(id)));
+    let changed = applied.size !== statuses.size;
+    if (!changed) {
+      for (const [id, status] of applied) {
+        if (statuses.get(id) !== status) {
+          changed = true;
+          break;
+        }
       }
-    }),
-  );
-  updateOpenMenu();
+    }
+    lastStatusAt = Date.now();
+    statuses = applied;
+    if (changed) {
+      for (const listener of [...statusListeners]) listener();
+      render();
+      if (menu && !menu.hidden) updateOpenMenu();
+    }
+  })();
+  pendingStatuses = work
+    .catch(() => undefined)
+    .finally(() => {
+      pendingStatuses = null;
+      if (statusesQueued) {
+        statusesQueued = false;
+        void refreshSourceStatuses();
+      }
+    });
+  return pendingStatuses;
+}
+
+function startStatusMonitor(): void {
+  if (!isLocalMachine || !canWrite()) return;
+  if (statusTimer === null) {
+    statusTimer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") void refreshSourceStatuses();
+    }, STATUS_POLL_MS);
+  }
+  if (!monitorListenersAttached) {
+    monitorListenersAttached = true;
+    const wake = () => {
+      if (document.visibilityState !== "hidden") void refreshSourceStatuses();
+    };
+    window.addEventListener("focus", wake);
+    document.addEventListener("visibilitychange", wake);
+  }
 }
 
 function loadMenuData(): void {
   const sources = [...localSourceOptions];
-  for (const source of sources) {
-    if (!statuses.has(source.sourceId)) statuses.set(source.sourceId, "checking");
-  }
   if (Date.now() - countsAt > COUNT_TTL_MS && !pendingCounts) {
     pendingCounts = loadCounts(sources)
       .catch(() => undefined)
@@ -403,13 +578,7 @@ function loadMenuData(): void {
         pendingCounts = null;
       });
   }
-  if (!pendingStatuses && sources.some((source) => statuses.get(source.sourceId) === "checking")) {
-    pendingStatuses = loadStatuses(sources)
-      .catch(() => undefined)
-      .finally(() => {
-        pendingStatuses = null;
-      });
-  }
+  if (Date.now() - lastStatusAt > STATUS_FORCE_TTL_MS) void refreshSourceStatuses();
 }
 
 export async function initArchiveSourceSelector(onSourceChange: () => void): Promise<void> {
@@ -417,23 +586,31 @@ export async function initArchiveSourceSelector(onSourceChange: () => void): Pro
   removeListener?.();
   removeListener = onArchiveSourceChange(() => {
     render();
-    if (ready) onChange?.();
+    if (ready) {
+      void refreshSourceStatuses();
+      onChange?.();
+    }
   });
   await refreshArchiveSourceOptions();
   ready = true;
+  startStatusMonitor();
 }
 
-/** Re-read only the registry after a source is registered, renamed or removed. No mount resolution or scan. */
+/** Re-read only the registry after a source is registered, renamed or removed. Checks presence read-only. */
 export async function refreshArchiveSourceOptions(): Promise<void> {
   localSourceOptions = (await listLocalSources()) ?? [];
   setLocalSourceOptions(localSourceOptions);
   countsAt = 0;
-  statuses = new Map();
+  const next = new Map<string, SourceMenuStatus>();
+  for (const source of localSourceOptions) next.set(source.sourceId, statuses.get(source.sourceId) ?? "checking");
+  statuses = next;
+  lastStatusAt = 0;
   render();
   if (menu && !menu.hidden) {
     buildMenu();
     positionMenu();
   }
+  if (isLocalMachine && canWrite()) void refreshSourceStatuses();
 }
 
 export function archiveSourceSelection(): ReturnType<typeof currentArchiveSource> {

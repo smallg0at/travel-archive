@@ -103,6 +103,19 @@ describe("local source management routes", () => {
     });
     expect(resolved.status).toBe(200);
     expect(JSON.parse(resolved.body)).toMatchObject({ status: "online", sourceId: source.sourceId });
+
+    // Background presence polling sends no volume list: it must only inspect
+    // the recorded mount and still prove the marker and folder are there.
+    const presence = await call(all, "/sources/local/resolve", "POST", LOCAL, {
+      sourceId: source.sourceId,
+      volumeRoots: [],
+    });
+    expect(presence.status).toBe(200);
+    expect(JSON.parse(presence.body)).toMatchObject({
+      status: "online",
+      sourceId: source.sourceId,
+      matchedBy: "last-mount-path",
+    });
     expect(
       (await call(all, "/sources/local/resolve", "POST", REMOTE, {
         sourceId: source.sourceId,
@@ -172,6 +185,9 @@ describe("local source management routes", () => {
     await rm(folder, { recursive: true, force: true });
     const offline = await call(all, "/sources/local/rename", "POST", LOCAL, { sourceId: source.sourceId, label: "Offline name", volumeRoots: [volume] });
     expect(offline.status).toBe(200);
+    const presence = await call(all, "/sources/local/resolve", "POST", LOCAL, { sourceId: source.sourceId, volumeRoots: [] });
+    expect(presence.status).toBe(200);
+    expect(JSON.parse(presence.body)).toMatchObject({ status: "offline", sourceId: source.sourceId });
     const registry = JSON.parse(await readFile(join(home, "data", "local", "sources.json"), "utf-8")) as {
       sources: { sourceId: string; label: string }[];
     };

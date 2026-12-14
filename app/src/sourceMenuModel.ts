@@ -4,6 +4,44 @@
  */
 export type SourceMenuStatus = "checking" | "online" | "offline" | "ambiguous";
 
+export interface PresenceSource {
+  sourceId: string;
+  label: string;
+}
+
+export interface SelectedSourcePresence {
+  status: "offline" | "ambiguous";
+  /** True when the selected key is one local source, false for the All view. */
+  local: boolean;
+  sourceIds: string[];
+}
+
+/**
+ * Which registered local sources currently affect the selected view. Online
+ * and still-checking sources produce no warning.
+ */
+export function selectedSourcePresence(
+  selectedKey: string,
+  sources: readonly PresenceSource[],
+  statuses: ReadonlyMap<string, SourceMenuStatus>,
+): SelectedSourcePresence | null {
+  const badStatus = (status: SourceMenuStatus | undefined): status is "offline" | "ambiguous" =>
+    status === "offline" || status === "ambiguous";
+  if (selectedKey === "all") {
+    const bad = sources.filter((source) => badStatus(statuses.get(source.sourceId)));
+    if (!bad.length) return null;
+    return {
+      status: bad.some((source) => statuses.get(source.sourceId) === "offline") ? "offline" : "ambiguous",
+      local: false,
+      sourceIds: bad.map((source) => source.sourceId),
+    };
+  }
+  if (!selectedKey.startsWith("local:")) return null;
+  const sourceId = selectedKey.slice("local:".length);
+  const status = statuses.get(sourceId);
+  return badStatus(status) ? { status, local: true, sourceIds: [sourceId] } : null;
+}
+
 export interface SourcePathSource {
   lastMountPath: string | null;
   relativeDir: string;

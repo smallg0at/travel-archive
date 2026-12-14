@@ -84,6 +84,14 @@ export const en = {
     trips: "Trips",
     sourceLabel: "Archive source",
     allSources: "All sources",
+    sourceOffline: "Offline",
+    sourceAmbiguousShort: "Multiple mounts",
+    sourceOfflineBanner: (source: string) =>
+      `${source} is offline. Reconnect the drive or folder; indexed photos stay readable.`,
+    sourceAmbiguousBanner: (source: string) =>
+      `${source} was found on more than one volume. Open photo source settings to check it.`,
+    sourcePartialBanner: (sources: string) =>
+      `${sources} offline. Reconnect to view originals and videos from there.`,
     sourceCloudHint: "Cloud archive",
     sourceGroup: "Photo sources",
     sourceManage: "Manage photo sources…",

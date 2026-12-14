@@ -57,7 +57,7 @@ import qrcode from "qrcode-generator";
 import { checkProvider, keyState, providerChoice, providerName } from "./providerChoice";
 import { button, labelledInput, row, section, setPathValue, setRowValue } from "./settingsUi";
 import { screensSection } from "./screensSettings";
-import { refreshArchiveSourceOptions } from "./sourceSelector";
+import { localSourceStatus, onLocalSourceStatusChange, refreshArchiveSourceOptions } from "./sourceSelector";
 import { refreshCurrentArchive } from "./dayEdit";
 
 /**
@@ -559,6 +559,26 @@ function showSourceResolution(line: HTMLElement, result: LocalSourceResolution):
   }
 }
 
+function showSourcePresence(line: HTMLElement, status: ReturnType<typeof localSourceStatus>): void {
+  line.className = "set-sync-state";
+  if (status === "online") {
+    line.classList.add("tone-ok");
+    line.textContent = ui.settings.localSourceOnline;
+  } else if (status === "offline") {
+    line.classList.add("tone-warn");
+    line.textContent = ui.settings.localSourceOffline;
+  } else if (status === "ambiguous") {
+    line.classList.add("tone-warn");
+    line.textContent = ui.settings.localSourceAmbiguous;
+  } else if (status === "checking") {
+    line.classList.add("tone-muted");
+    line.textContent = ui.settings.localSourceChecking;
+  } else {
+    line.classList.add("tone-muted");
+    line.textContent = ui.settings.localSourceNotChecked;
+  }
+}
+
 function localSourceCard(
   source: LocalSourceOption,
   afterScan: () => void,
@@ -637,6 +657,19 @@ function localSourceCard(
 
   const status = sourceStatusLine();
   card.appendChild(status);
+  let manualCheck = false;
+  const paintPresence = () => {
+    if (!manualCheck) showSourcePresence(status, localSourceStatus(source.sourceId));
+  };
+  paintPresence();
+  const stopPresence = onLocalSourceStatusChange(() => {
+    if (!status.isConnected) {
+      stopPresence();
+      return;
+    }
+    paintPresence();
+  });
+  watchers.push(stopPresence);
   card.appendChild(row(ui.settings.localSourceLastScan, relative(source.lastFullScanAt)));
   const path = row(ui.settings.localSourceLastPath, source.lastMountPath ?? ui.settings.localSourceNotChecked);
   path.classList.add("is-path");
@@ -645,6 +678,7 @@ function localSourceCard(
 
   const actions = el<HTMLDivElement>(`<div class="set-actions set-source-actions"></div>`);
   const check = button(ui.settings.localSourceCheck, () => {
+    manualCheck = true;
     check.disabled = true;
     status.className = "set-sync-state tone-muted";
     status.textContent = ui.settings.localSourceChecking;
@@ -654,7 +688,10 @@ function localSourceCard(
         status.className = "set-sync-state tone-warn";
         status.textContent = error.message;
       })
-      .finally(() => (check.disabled = false));
+      .finally(() => {
+        check.disabled = false;
+        manualCheck = false;
+      });
   });
   const scan = button(
     ui.settings.localSourceScan,

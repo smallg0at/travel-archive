@@ -486,6 +486,15 @@ export function resolveLocalSource(sourceId: string): Promise<LocalSourceResolut
   return post<LocalSourceResolution>("/sources/local/resolve", { sourceId });
 }
 
+/**
+ * Fast presence check for background status polling. It checks only the last
+ * verified mount and never enumerates volumes or starts a scan; explicit
+ * "Check" in Settings still uses the full resolver above.
+ */
+export function checkLocalSource(sourceId: string): Promise<LocalSourceResolution> {
+  return post<LocalSourceResolution>("/sources/local/resolve", { sourceId, volumeRoots: [] });
+}
+
 /** Explicit user action. The server resolves this source, then scans only it. */
 export function startLocalScan(sourceId: string): Promise<JobRecord> {
   return post<JobRecord>("/jobs/local-scan", { sourceId });

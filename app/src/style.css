@@ -261,9 +261,9 @@ html.desktop-shell body {
 .sidebar-header {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   height: var(--titlebar-height);
-  padding: 0 5px;
+  padding: 0 3px;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -286,12 +286,12 @@ html.desktop-shell .sidebar-header {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 10.5px;
   pointer-events: none;
 }
 .sidebar-header .nav-toggle-btn { width: 24px; }
-.sidebar-header .archive-source-slot { gap: 3px; }
-.sidebar-header .source-trigger { gap: 3px; padding: 0 4px; font-size: 12px; }
+.sidebar-header .archive-source-slot { gap: 2px; }
+.sidebar-header .source-trigger { gap: 2px; padding: 0 3px; font-size: 12px; }
 
 /* The source switcher is a breadcrumb segment in the title bar itself. */
 .archive-source-slot {
@@ -360,6 +360,27 @@ html.desktop-shell .sidebar-header {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.source-trigger-status {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  color: #e0a84a;
+  white-space: nowrap;
+}
+.source-trigger-status[hidden] { display: none; }
+.source-trigger-status.is-dot-only {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e0a84a;
+  color: transparent;
+  overflow: hidden;
+}
+.source-trigger[data-status="offline"] .source-trigger-icon,
+.source-trigger[data-status="ambiguous"] .source-trigger-icon { color: #e0a84a; }
 .source-trigger-chevron {
   flex: none;
   width: 12px;
@@ -1762,6 +1783,7 @@ body.m #toasts {
   .server-banner { animation: none; }
 }
 .server-banner[hidden] { display: none; }
+.local-source-banner { border-left: 3px solid #e0a84a; }
 .server-banner-text { flex: 1; }
 .server-banner button {
   font: inherit;
