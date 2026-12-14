@@ -3,6 +3,8 @@ import { CONTENT_LANGUAGES } from "@travel-archive/shared";
 import { loadIndexForWriting, loadTranslationsForWriting, saveIndex, saveTranslations } from "../archiveStore.js";
 import { getAccessToken } from "../auth.js";
 import { withArchiveLock } from "../lock.js";
+import { loadLocalIndex, loadLocalTranslations, saveLocalIndex, saveLocalTranslations } from "../localArchiveStore.js";
+import { buildLocalSearchIndex } from "./localSearchIndex.js";
 
 /**
  * The owner's own words: a note for the summarizer, and corrections to what it
@@ -54,6 +56,36 @@ export interface DayEditResult {
   edits: DayEdits | null;
   /** True when the change means the next `organize` run will rewrite this day. */
   stale: boolean;
+}
+
+function validateDayPatch(patch: DayPatch): void {
+  const value = patch as unknown;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Day edit must be an object.");
+  const fields = value as Record<string, unknown>;
+  for (const key of ["note", "summary", "lang"] as const) {
+    const field = fields[key];
+    if (field !== undefined && field !== null && typeof field !== "string") {
+      throw new Error(`${key} must be a string or null.`);
+    }
+  }
+  if (
+    fields.stops !== undefined &&
+    (!Array.isArray(fields.stops) ||
+      !fields.stops.every(
+        (stop) =>
+          !!stop &&
+          typeof stop === "object" &&
+          typeof (stop as Record<string, unknown>).anchorPhotoId === "string" &&
+          ((stop as Record<string, unknown>).title === undefined ||
+            (stop as Record<string, unknown>).title === null ||
+            typeof (stop as Record<string, unknown>).title === "string") &&
+          ((stop as Record<string, unknown>).summary === undefined ||
+            (stop as Record<string, unknown>).summary === null ||
+            typeof (stop as Record<string, unknown>).summary === "string"),
+      ))
+  ) {
+    throw new Error("stops must be an array of valid photo-anchored edits.");
+  }
 }
 
 function findDay(index: ArchiveIndexFile, date: string): DayRecord | null {
@@ -108,6 +140,7 @@ function applyStopPatch(edits: DayEdits, patch: NonNullable<DayPatch["stops"]>[n
  * reported `stale` so the caller can offer that.
  */
 export async function editDay(date: string, patch: DayPatch): Promise<DayEditResult> {
+  validateDayPatch(patch);
   const lang = patch.lang ?? null;
   if (lang !== null && !(CONTENT_LANGUAGES as readonly string[]).includes(lang)) {
     throw new Error(`No content language "${lang}".`);
@@ -178,6 +211,80 @@ export async function editDay(date: string, patch: DayPatch): Promise<DayEditRes
 
     if (indexChanged) await saveIndex(token, index);
 
+    return {
+      date,
+      note: day.note ?? null,
+      edits,
+      stale: (day.summarizedNote ?? null) !== (day.note ?? null),
+    };
+  });
+}
+
+/** Applies an original-language edit to the local partition only. */
+export async function editLocalDay(date: string, patch: DayPatch): Promise<DayEditResult> {
+  validateDayPatch(patch);
+  const lang = patch.lang ?? null;
+  if (lang !== null) {
+    if (!(CONTENT_LANGUAGES as readonly string[]).includes(lang)) throw new Error(`No content language "${lang}".`);
+  }
+
+  return withArchiveLock("edit local day", async () => {
+    const index = await loadLocalIndex();
+    const day = index.sections.flatMap((section) => section.days).find((entry) => entry.date === date);
+    if (!day) throw new Error(`No local day ${date}. Run local organize for it first.`);
+
+    for (const stopPatch of patch.stops ?? []) {
+      if (!day.segments.some((segment) => segment.photoIds.includes(stopPatch.anchorPhotoId))) {
+        throw new Error(`No local stop in ${date} contains photo ${stopPatch.anchorPhotoId}.`);
+      }
+    }
+
+    let indexChanged = false;
+    if (patch.note !== undefined) {
+      const note = patch.note?.trim();
+      day.note = note ? note : null;
+      indexChanged = true;
+    }
+
+    const touchesText = patch.summary !== undefined || (patch.stops?.length ?? 0) > 0;
+    let edits: DayEdits | null = day.edits ?? null;
+    if (touchesText && lang) {
+      const file = await loadLocalTranslations(lang, "index");
+      file.owner ??= {};
+      const next = copyEdits(file.owner[date]);
+      if (patch.summary !== undefined) {
+        if (patch.summary === null) delete next.summary;
+        else next.summary = patch.summary;
+      }
+      for (const stopPatch of patch.stops ?? []) applyStopPatch(next, stopPatch);
+      edits = prune(next);
+      if (edits) file.owner[date] = edits;
+      else delete file.owner[date];
+      await saveLocalTranslations(lang, "index", file);
+    } else if (touchesText) {
+      const next = copyEdits(day.edits);
+      if (patch.summary !== undefined) {
+        if (patch.summary === null) delete next.summary;
+        else {
+          next.summary = patch.summary;
+          day.summary = patch.summary;
+        }
+      }
+      for (const stopPatch of patch.stops ?? []) {
+        applyStopPatch(next, stopPatch);
+        const segment = day.segments.find((entry) => entry.photoIds.includes(stopPatch.anchorPhotoId))!;
+        if (typeof stopPatch.title === "string") segment.title = stopPatch.title;
+        if (stopPatch.summary !== undefined && stopPatch.summary !== null) segment.summary = stopPatch.summary;
+      }
+      day.edits = prune(next);
+      edits = day.edits;
+      indexChanged = true;
+    }
+
+    if (indexChanged) {
+      await saveLocalIndex(index);
+      await buildLocalSearchIndex(() => {});
+    }
     return {
       date,
       note: day.note ?? null,

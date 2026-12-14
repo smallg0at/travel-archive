@@ -135,7 +135,14 @@ export interface VideoMeta {
 /** Where a photo's media bytes live. Missing means an existing OneDrive record. */
 export type PhotoSourceRef =
   | { kind: "onedrive" }
-  | { kind: "local"; sourceId: string; relativePath: string; fingerprint: string };
+  | {
+      kind: "local";
+      sourceId: string;
+      relativePath: string;
+      fingerprint: string;
+      /** A changed file seen by Analyze that must be rescanned before retrying. */
+      pendingFingerprint?: string;
+    };
 
 export interface PhotoRecord {
   id: string;
@@ -339,6 +346,26 @@ export interface DayEdits {
 }
 
 /**
+ * One source's stored version of a day, carried only by the owner-only
+ * composite read view. Each group points back to its own section and keeps its
+ * edits beside the summary that owns them; the composite is never persisted.
+ */
+export interface DaySourceGroup {
+  kind: PhotoSourceRef["kind"];
+  sectionId: string;
+  sectionKind: SectionKind;
+  sectionName: string;
+  place: string | null;
+  summary: string | null;
+  note?: string | null;
+  summarizedNote?: string | null;
+  edits?: DayEdits | null;
+  segments: DaySegment[];
+  photoIds: string[];
+  summarizedPhotoIds: string[];
+}
+
+/**
  * The owner's corrections to a trip narrative, which a re-run must not throw away.
  *
  * Simpler than `DayEdits`: a narrative is one block of prose and a trip has one
@@ -383,6 +410,8 @@ export interface DayRecord {
   segments: DaySegment[];
   /** The photos this summary was actually written from — see the note on staleness. */
   summarizedPhotoIds: string[];
+  /** Source-separated day content, present only in an owner-only composite response. */
+  sourceGroups?: DaySourceGroup[];
 }
 
 /**
@@ -1110,6 +1139,12 @@ export interface TranslationFile {
    * never touches it: it is shown over the translation rather than being one.
    */
   tripOwner?: Record<string, TripEdits>;
+}
+
+/** Owner-only composite response; the two sidecars must never be merged for writing. */
+export interface ArchiveTranslationView {
+  onedrive: TranslationFile | null;
+  local: TranslationFile;
 }
 
 export type TranslateScope = "day" | "captions" | "all";

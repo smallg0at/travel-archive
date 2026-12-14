@@ -61,7 +61,7 @@ function summarize(shard: PhotoShard): MonthSummary {
   };
 }
 
-function assignLocalDuplicates(photos: PhotoRecord[]): void {
+export function assignLocalDuplicates(photos: PhotoRecord[]): void {
   const bySource = new Map<string, PhotoRecord[]>();
   for (const photo of photos) {
     const sourceId = photo.source?.kind === "local" ? photo.source.sourceId : "legacy";

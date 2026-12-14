@@ -51,9 +51,9 @@ export interface TranslateResult {
   outputTokens: number;
 }
 
-type SourceKind = "caption" | "title" | "summary" | "description" | "placard" | "narrative" | "place" | "name" | "transcript";
+export type SourceKind = "caption" | "title" | "summary" | "description" | "placard" | "narrative" | "place" | "name" | "transcript";
 
-interface Source {
+export interface Source {
   key: string;
   text: string;
   kind: SourceKind;
@@ -63,13 +63,13 @@ interface Source {
 const BATCH_ITEMS = 60;
 const BATCH_CHARS = 8000;
 /** Batches between checkpoint saves, the way analyze saves every 150 photos. */
-const SAVE_EVERY_BATCHES = 10;
+export const SAVE_EVERY_BATCHES = 10;
 /**
  * Months read at once before translating starts. Each is a mirror shard plus a
  * Graph download of that month's file; sequentially that is 123 round trips
  * before the first call, which is the "Reading the archive..." wait.
  */
-const PREPARE_CONCURRENCY = 6;
+export const PREPARE_CONCURRENCY = 6;
 
 /**
  * Measured on the first real run (September 2026 into zh-Hans, 948 texts,
@@ -78,9 +78,9 @@ const PREPARE_CONCURRENCY = 6;
  * 35% low on input, because each item carries its key and kind as JSON. One
  * run's worth of evidence; the run always reports the true counts.
  */
-const TOKENS_IN_PER_CHAR = 0.36;
-const TOKENS_OUT_PER_CHAR = 0.56;
-const PROMPT_TOKENS_PER_BATCH = 350;
+export const TOKENS_IN_PER_CHAR = 0.36;
+export const TOKENS_OUT_PER_CHAR = 0.56;
+export const PROMPT_TOKENS_PER_BATCH = 350;
 
 export function parseTranslateOptions(body: {
   lang?: unknown;
@@ -150,7 +150,7 @@ export function dayTextSources(index: ArchiveIndexFile, only: string | null = nu
  * carries private text and is never handed to a model; `caption` needs no such
  * gate because analyze only ever wrote one for photos that passed it.
  */
-function captionSources(shard: PhotoShard): Map<string, Source> {
+export function captionSources(shard: PhotoShard): Map<string, Source> {
   const sources = new Map<string, Source>();
   for (const photo of Object.values(shard.photos)) {
     add(sources, photo.caption, "caption");
@@ -160,7 +160,7 @@ function captionSources(shard: PhotoShard): Map<string, Source> {
 }
 
 /** Months anyone has captioned — the rest have nothing to translate. */
-function captionMonths(index: ArchiveIndexFile, only: string | null): string[] {
+export function captionMonths(index: ArchiveIndexFile, only: string | null): string[] {
   return index.months.filter((m) => m.analyzedCount > 0 && (only === null || m.month === only)).map((m) => m.month);
 }
 
@@ -170,7 +170,7 @@ function missingOf(sources: Map<string, Source>, file: TranslationFile): Source[
 
 const charsOf = (list: Source[]) => list.reduce((n, s) => n + s.text.length, 0);
 
-function batchesOf(items: Source[]): Source[][] {
+export function batchesOf(items: Source[]): Source[][] {
   const batches: Source[][] = [];
   let current: Source[] = [];
   let chars = 0;

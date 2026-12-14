@@ -1,6 +1,6 @@
 # Proposal: 可插拔移动媒体（USB / SD 卡）作为独立照片源
 
-> **状态**：产品方向已确认，Phase 1/2 后端基础已实现；Phase 3 的 organize/trip/翻译与统一日视图未完成。同日合并和只读介质注册方式仍待冻结，UI 阶段待草图。
+> **状态**：Phase 1/2 已实现；Phase 3 的本地 organize、trip、search、translation、source-aware 编辑和 owner-only 组合读取 API 已实现。Home 派生数据与 app 接入仍未完成。同日合并规则已确定，UI 阶段待草图；只读介质注册方式仍待决定。
 >
 > **核心边界**：本地源的索引、派生文本与缓存只写入本机 `data/local/`，不进入 OneDrive 的归档或同步流程。手机继续只读 OneDrive，不展示本地源。
 
@@ -16,7 +16,7 @@
 - 本地源默认只在归档主机的桌面端可读，不经局域网读者 API 暴露。手机及无本地 job server 的浏览器继续只读 OneDrive。
 - 原图保留在注册目录中；本功能不复制原图到 `data/`。
 - 本地源初版按只读介质处理，不重命名、删除或修改源文件。若后续要支持写操作，另行设计并加入明确的确认与恢复规则。
-- `analyze` 会把待分析图像发送给当前配置的 AI 服务商。不上 OneDrive 不代表不上其他服务；添加本地源和启动分析前必须清楚说明这一点。若要求图像完全不离开本机，只能使用本地模型或禁用分析。
+- `analyze` 会把待分析图像发送给当前配置的 AI 服务商；`organize`、`trip` 和 `translate` 会发送本地照片说明、日记、行程文字或翻译文本。执行这些任务前必须明确确认。不上 OneDrive 不代表不上其他服务；若要求图像或文字完全不离开本机，只能使用本地模型或禁用相应任务。
 
 **明确不做（Non-Goals）**：
 - 不以 Windows 盘符作为稳定 ID 或唯一挂载依据。
@@ -88,11 +88,13 @@
 
 ### 3.5 统一时间线的读取视图
 
-本地服务为归档主机的桌面端提供合并读取视图：
+本地服务通过 loopback-only 的 `/archive/local/view/index`、`/archive/local/view/shard/:month`、`/archive/local/view/search` 和来源分开的 `/archive/local/view/i18n/:lang/...` 提供组合读取 API。现有 `/archive/index`、`/archive/shard/:month`、`/archive/search` 继续只读 OneDrive；客户端须经草图确认后才能切换到组合 API。
 
-- `/archive/index`、`/archive/shard/:month` 和 `/archive/search` 等读取接口可组合 OneDrive 与本地数据；同一月份的照片按不同 ID 合并，月份计数从实际 shard 内容计算。
+- 同一日期显示为一个浏览日期；响应里的 `DayRecord.sourceGroups` 分别保留 OneDrive 与本地的摘要、note、segments、手工编辑和来源 section。保存编辑时必须携带来源并写入对应分区。
+- 本地 trip section 使用 `local:` 前缀，与 OneDrive trip ID 区分。每个来源的 section membership 保留在对应 source group 中。
+- 同一月份的照片按不同 ID 合并，月份计数合并来源计数；搜索结果只在响应中组合。
 - OneDrive 的原始索引和 shard 保持不变。本地组合结果只存在于响应中。
-- **同一天同时含两种来源时的分组规则仍需在实现前确定**：决定合并为一个日期视图，还是保留来源分组；不能覆盖任一来源已有摘要、notes、trip 定义或手工编辑。该决定要覆盖日视图、trip、搜索和翻译。
+- 组合读取不写回任一底层存储，也不把本地 ID、摘要或编辑放入 OneDrive。
 - 当请求来自局域网读者时，只返回 OneDrive 数据。不能仅依赖“没有写入 OneDrive”来保证本地照片保密。
 - 无本地服务时，客户端继续使用现有 OneDrive 路径，因此手机端自然看不到本地源。
 
@@ -114,10 +116,10 @@
 
 ## 4. 分阶段实施与验收
 
-- **Phase 0（冻结边界）**：确定同日索引合并规则、只读源策略、只读介质如何注册、文件指纹策略、局域网隔离方式，以及 Analyze 对外部 AI 服务发送图像的提示与限制。写出本地与 OneDrive 的存储清单。
+- **Phase 0（冻结边界）**：同日合并和 Analyze/organize/trip 的外部 AI 确认规则已确定；只读介质如何注册仍待决定。文件指纹、局域网隔离和存储清单已落实。
 - **Phase 1（注册、发现与本地扫描）**：实现 loopback-only 的 `/sources/local` 注册/解析接口和显式 `/jobs/local-scan`、源标记解析、挂载发现、本地独立 shard、逐源完整扫描状态和离线/失败保护。验收离线、空源、忽略路径、部分扫描、取消和读错误都不删除数据；盘符变化不改变 ID；同路径同长度替换会改变指纹并清空旧派生字段。
 - **Phase 2（媒体读取与本地分析）**：实现来源路由、指纹变化处理、缓存失效、本地缩略图/原图/视频 `Range`，以及只写本地存储的分析流程。验收同名文件、同路径替换、跨源同月和拔盘后的缓存行为。
-- **Phase 3（本地派生数据与桌面读取视图）**：实现本地 organize、trip、search、翻译和服务端合并视图。验收相同日期的视图规则、局域网隔离，以及所有 OneDrive 上传内容不含本地 ID、记录或文本。
+- **Phase 3（本地派生数据与桌面读取视图）**：本地 organize、trip、search、translation、日与 trip 编辑及 owner-only 组合 index/shard/search/i18n API 已实现；local home 派生数据与 app 接入仍待完成。切换客户端前先展示当前页面与草图并取得确认。验收相同日期的分组、局域网隔离，以及所有 OneDrive 上传内容不含本地 ID、记录或文本。
 - **Phase 4（OOBE、Settings 与离线状态 UI）**：在 OOBE 和 Settings 提供本地源管理入口；OOBE 注册可选，且本地扫描由独立的明确操作启动。保留现有四步流程和 OneDrive 首次扫描/已有归档同步语义。灯箱和视频播放器显示明确离线状态。更新 `docs/oobe.md`、OOBE 服务端状态/路由与客户端入口；交互实现前先提供草图供确认。验收 OOBE 轮询和保存设置不会触发扫描，远程读者不能访问管理接口。
 - **Phase 5（可选，Portable）**：再评估应用、`data/` 和照片目录同盘携带。除 `desktop/src/main.ts` 的 `userData` / `ARCHIVE_HOME` 路径外，还需处理卷发现、机器绑定的 DPAPI 密钥和换机恢复说明。
 

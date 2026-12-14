@@ -9,6 +9,7 @@ import { resolveLocalPhotoFile } from "../localMedia.js";
 import { fingerprintBytes, fingerprintFile } from "../localFingerprint.js";
 import { renderCapability, renderImageThumbnail, renderVideoPoster, BOX } from "../localThumb.js";
 import { mayBeAnalyzed } from "../screenshots.js";
+import { assignLocalDuplicates } from "./localScan.js";
 import { buildLocalSearchIndex } from "./localSearchIndex.js";
 import {
   captionContextFor,
@@ -65,6 +66,7 @@ function selectTargets(shard: PhotoShard, sourceId: string, opts: LocalAnalyzeOp
   );
   return analysisTargets(sourcePhotos)
     .filter(mayBeAnalyzed)
+    .filter((photo) => !(photo.source?.kind === "local" && photo.source.pendingFingerprint))
     .filter((photo) => !photo.analyzedAt)
     .filter((photo) => inRange(photo.takenAt, opts.from ?? null, opts.to ?? null))
     .sort((a, b) => (a.takenAt ?? "").localeCompare(b.takenAt ?? ""));
@@ -139,10 +141,11 @@ async function prepareImage(photo: PhotoRecord): Promise<LocalImage> {
   return bytes ? { kind: "ready", bytes } : { kind: "missing", needsFfmpeg: false };
 }
 
-function clearStaleDescription(photo: PhotoRecord): PhotoRecord {
+function clearStaleDescription(photo: PhotoRecord, pendingFingerprint: string): PhotoRecord {
   if (photo.source?.kind !== "local") return photo;
   return {
     ...photo,
+    source: { ...photo.source, pendingFingerprint },
     analyzedAt: null,
     contentType: null,
     caption: null,
@@ -240,7 +243,8 @@ export async function runLocalAnalyze(
         continue;
       }
       if (prepared.kind === "changed") {
-        shard.photos[current.id] = clearStaleDescription(current);
+        shard.photos[current.id] = clearStaleDescription(current, prepared.fingerprint);
+        assignLocalDuplicates(Object.values(shard.photos));
         await invalidateThumbs(current.id);
         await saveLocalShard(shard);
         result.stale++;

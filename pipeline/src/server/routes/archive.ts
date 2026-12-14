@@ -4,6 +4,7 @@
  */
 
 import { createReadStream } from "node:fs";
+import type { ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { getCachedAccessToken } from "../../auth.js";
 import { GraphError, fetchItemDownloadUrl } from "../../graph.js";
@@ -13,7 +14,16 @@ import { localMediaKind, localMediaMimeType } from "../../localMediaTypes.js";
 import { parseByteRange } from "../byteRange.js";
 import { SCREEN_CAPTIONS_FILE } from "../../screenCaptions.js";
 import { readThumb, writeThumb } from "../../thumbStore.js";
-import { loadLocalIndex, loadLocalSearchIndex, loadLocalShard } from "../../localArchiveStore.js";
+import {
+  emptyLocalTranslations,
+  hasLocalShard,
+  loadLocalIndex,
+  loadLocalSearchIndex,
+  loadLocalShard,
+  loadLocalTranslations,
+} from "../../localArchiveStore.js";
+import type { ArchiveIndexFile, PhotoShard, SearchIndexFile, TranslationFile } from "@travel-archive/shared";
+import { composeArchiveIndex, composePhotoShard, composeSearchIndex } from "../localArchiveView.js";
 import { decodeSegment, json, sendJsonText, type Route } from "../http.js";
 import {
   cachedResized,
@@ -30,15 +40,188 @@ import {
 } from "../media.js";
 import { mirrorOrFetch, archiveStatus } from "../mirror.js";
 import { redactShardForGuest } from "../shardView.js";
+import { CONTENT_LANGUAGES } from "@travel-archive/shared";
 import type { RouteContext } from "./context.js";
+
+function noStore(res: ServerResponse): void {
+  res.setHeader("Cache-Control", "no-store");
+}
+
+async function safeMirror(path: string): Promise<{ text: string | null; failed: boolean }> {
+  try {
+    return { text: await mirrorOrFetch(path), failed: false };
+  } catch {
+    return { text: null, failed: true };
+  }
+}
 
 /** The routes, in the order they were written; the dispatcher keeps looking after a method mismatch. */
 export const archiveRoutes = (ctx: RouteContext): Route[] => [
+  [
+    /^\/archive\/local\/view\/index$/,
+    "GET",
+    async (req, res) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      noStore(res);
+      const mirror = await safeMirror("index.json");
+      let cloud: ArchiveIndexFile | null = null;
+      if (mirror.text) {
+        try {
+          cloud = JSON.parse(mirror.text) as ArchiveIndexFile;
+        } catch {
+          mirror.failed = true;
+        }
+      }
+      let local: ArchiveIndexFile | null = null;
+      let localFailed = false;
+      try {
+        local = await loadLocalIndex();
+      } catch {
+        localFailed = true;
+      }
+      if (mirror.failed) res.setHeader("X-OneDrive-Archive-State", "unavailable");
+      if (localFailed) res.setHeader("X-Local-Archive-State", "unavailable");
+      const hasLocalData = !!local && (local.months.length > 0 || local.sections.length > 0);
+      if (!cloud && !hasLocalData) {
+        return json(res, 404, { error: "No archive index" });
+      }
+      return json(res, 200, composeArchiveIndex(cloud, hasLocalData ? local : null));
+    },
+  ],
+  [
+    /^\/archive\/local\/view\/search$/,
+    "GET",
+    async (req, res) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      noStore(res);
+      const mirror = await safeMirror("search.json");
+      let cloud: SearchIndexFile | null = null;
+      if (mirror.text) {
+        try {
+          cloud = JSON.parse(mirror.text) as SearchIndexFile;
+        } catch {
+          mirror.failed = true;
+        }
+      }
+      let local: SearchIndexFile | null = null;
+      let localFailed = false;
+      try {
+        local = await loadLocalSearchIndex();
+      } catch {
+        localFailed = true;
+      }
+      if (mirror.failed) res.setHeader("X-OneDrive-Archive-State", "unavailable");
+      if (localFailed) res.setHeader("X-Local-Archive-State", "unavailable");
+      const result = composeSearchIndex(cloud, local);
+      if (!result) return json(res, 404, { error: "No search index" });
+      return json(res, 200, result);
+    },
+  ],
+  [
+    /^\/archive\/local\/view\/shard\/(\d{4}-(?:0[1-9]|1[0-2]))$/,
+    "GET",
+    async (req, res, [month]) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      noStore(res);
+      const mirror = await safeMirror(`photos/${month}.json`);
+      let cloud: PhotoShard | null = null;
+      if (mirror.text) {
+        try {
+          cloud = JSON.parse(mirror.text) as PhotoShard;
+        } catch {
+          mirror.failed = true;
+        }
+      }
+      let index: ArchiveIndexFile | null = null;
+      let localFailed = false;
+      try {
+        index = await loadLocalIndex();
+      } catch {
+        localFailed = true;
+      }
+      let local: PhotoShard | null = null;
+      let localShardExists = false;
+      try {
+        localShardExists = await hasLocalShard(month);
+        if (localShardExists) local = await loadLocalShard(month);
+      } catch {
+        localFailed = true;
+        local = null;
+      }
+      if (index?.months.some((entry) => entry.month === month) && !localShardExists) localFailed = true;
+      if (mirror.failed) res.setHeader("X-OneDrive-Archive-State", "unavailable");
+      if (localFailed) res.setHeader("X-Local-Archive-State", "unavailable");
+      if (!cloud && !local) return json(res, 404, { error: `No shard for ${month}` });
+      let result: PhotoShard | null;
+      try {
+        result = composePhotoShard(month, cloud, local);
+      } catch {
+        return json(res, 500, { error: "Cannot compose this archive shard." });
+      }
+      if (!result) return json(res, 404, { error: `No shard for ${month}` });
+      return json(res, 200, result);
+    },
+  ],
+  [
+    /^\/archive\/local\/view\/i18n\/([a-z]{2}(?:-[A-Za-z]{2,4})?)\/index$/,
+    "GET",
+    async (req, res, [lang]) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      noStore(res);
+      if (!(CONTENT_LANGUAGES as readonly string[]).includes(lang)) return json(res, 404, { error: "No such language" });
+      const mirror = await safeMirror(`i18n/${lang}/index.json`);
+      let cloud: TranslationFile | null = null;
+      if (mirror.text) {
+        try {
+          cloud = JSON.parse(mirror.text) as TranslationFile;
+        } catch {
+          mirror.failed = true;
+        }
+      }
+      let local: TranslationFile;
+      try {
+        local = await loadLocalTranslations(lang, "index");
+      } catch {
+        local = emptyLocalTranslations(lang, "index");
+        res.setHeader("X-Local-Archive-State", "unavailable");
+      }
+      if (mirror.failed) res.setHeader("X-OneDrive-Archive-State", "unavailable");
+      return json(res, 200, { onedrive: cloud, local });
+    },
+  ],
+  [
+    /^\/archive\/local\/view\/i18n\/([a-z]{2}(?:-[A-Za-z]{2,4})?)\/shard\/(\d{4}-(?:0[1-9]|1[0-2]))$/,
+    "GET",
+    async (req, res, [lang, month]) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      noStore(res);
+      if (!(CONTENT_LANGUAGES as readonly string[]).includes(lang)) return json(res, 404, { error: "No such language" });
+      const mirror = await safeMirror(`i18n/${lang}/photos/${month}.json`);
+      let cloud: TranslationFile | null = null;
+      if (mirror.text) {
+        try {
+          cloud = JSON.parse(mirror.text) as TranslationFile;
+        } catch {
+          mirror.failed = true;
+        }
+      }
+      let local: TranslationFile;
+      try {
+        local = await loadLocalTranslations(lang, month);
+      } catch {
+        local = emptyLocalTranslations(lang, month);
+        res.setHeader("X-Local-Archive-State", "unavailable");
+      }
+      if (mirror.failed) res.setHeader("X-OneDrive-Archive-State", "unavailable");
+      return json(res, 200, { onedrive: cloud, local });
+    },
+  ],
   [
     /^\/archive\/local\/index$/,
     "GET",
     async (req, res) => {
       if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      noStore(res);
       return json(res, 200, await loadLocalIndex());
     },
   ],
@@ -47,16 +230,18 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
     "GET",
     async (req, res) => {
       if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      noStore(res);
       const file = await loadLocalSearchIndex();
       if (!file) return json(res, 404, { error: "No local search index" });
       return json(res, 200, file);
     },
   ],
   [
-    /^\/archive\/local\/shard\/(\d{4}-\d{2})$/,
+    /^\/archive\/local\/shard\/(\d{4}-(?:0[1-9]|1[0-2]))$/,
     "GET",
     async (req, res, [month]) => {
       if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      noStore(res);
       return json(res, 200, await loadLocalShard(month));
     },
   ],

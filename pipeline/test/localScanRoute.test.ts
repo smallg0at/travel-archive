@@ -144,5 +144,39 @@ describe("POST /jobs/local-scan", () => {
     });
     expect(unconfirmed.status).toBe(428);
     expect(unconfirmed.body).toContain("configured AI provider");
+
+    const organizePlan = await call(all, "/jobs/local-organize/plan", LOCAL, {});
+    expect(organizePlan.status).toBe(200);
+    const organizeUnconfirmed = await call(all, "/jobs/local-organize", LOCAL, { confirmExternalAi: false });
+    expect(organizeUnconfirmed.status).toBe(428);
+    expect(organizeUnconfirmed.body).toContain("captions and day notes");
+
+    const tripPlan = await call(all, "/jobs/local-trip/plan", LOCAL, {
+      startDate: "2025-04-12",
+      endDate: "2025-04-12",
+    });
+    expect(tripPlan.status).toBe(200);
+    expect(JSON.parse(tripPlan.body)).toMatchObject({
+      days: 1,
+      missingSummaries: 1,
+      daySummaryCalls: 0,
+      willWriteNarrative: false,
+      modelCalls: 0,
+    });
+    const tripUnconfirmed = await call(all, "/jobs/local-trip", LOCAL, {
+      startDate: "2025-04-12",
+      endDate: "2025-04-12",
+      confirmExternalAi: false,
+    });
+    expect(tripUnconfirmed.status).toBe(428);
+
+    const translatePlan = await call(all, "/jobs/local-translate/plan", LOCAL, { lang: "zh-Hans", scope: "all" });
+    expect(translatePlan.status).toBe(200);
+    const translateUnconfirmed = await call(all, "/jobs/local-translate", LOCAL, {
+      lang: "zh-Hans",
+      scope: "all",
+      confirmExternalAi: false,
+    });
+    expect(translateUnconfirmed.status).toBe(428);
   });
 });

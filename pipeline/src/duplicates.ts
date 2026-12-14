@@ -62,7 +62,9 @@ export function stripCopySuffix(fileName: string): string {
  * roll over to a colliding name.
  */
 function duplicateKeyOf(photo: PhotoRecord): string {
-  return `dup:${stripCopySuffix(photo.fileName)}|${photo.width}x${photo.height}|${photo.takenAt ?? "?"}`;
+  const key = `dup:${stripCopySuffix(photo.fileName)}|${photo.width}x${photo.height}|${photo.takenAt ?? "?"}`;
+  if (photo.source?.kind !== "local") return key;
+  return `${key}|${photo.source.pendingFingerprint ?? photo.source.fingerprint}`;
 }
 
 /**
@@ -72,7 +74,9 @@ function duplicateKeyOf(photo: PhotoRecord): string {
  */
 function byteKeyOf(photo: PhotoRecord): string | null {
   if (!photo.takenAt || photo.width === null || photo.height === null) return null;
-  return `bytes:${photo.takenAt}|${photo.width}x${photo.height}|${photo.bytes}`;
+  const key = `bytes:${photo.takenAt}|${photo.width}x${photo.height}|${photo.bytes}`;
+  if (photo.source?.kind !== "local") return key;
+  return `${key}|${photo.source.pendingFingerprint ?? photo.source.fingerprint}`;
 }
 
 /** Everything before `_BURSTn` names the sequence the frame belongs to. */

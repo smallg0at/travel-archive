@@ -3,13 +3,27 @@
  * capture time.
  */
 
-import { editDay, type DayPatch } from "../../jobs/dayEdit.js";
+import { editDay, editLocalDay, type DayPatch } from "../../jobs/dayEdit.js";
 import { setPhotoTakenAt, setPhotosTakenAt } from "../../jobs/photoTime.js";
 import { json, readJsonBody, refuseIfBusy, type Route } from "../http.js";
 import type { RouteContext } from "./context.js";
 
 /** The routes, in the order they were written; the dispatcher keeps looking after a method mismatch. */
-export const contentRoutes = (_ctx: RouteContext): Route[] => [
+export const contentRoutes = (ctx: RouteContext): Route[] => [
+  [
+    /^\/days\/local\/(\d{4}-\d{2}-\d{2})$/,
+    "POST",
+    async (req, res, [date]) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      if (refuseIfBusy(res)) return;
+      const body = await readJsonBody<DayPatch>(req);
+      try {
+        json(res, 200, await editLocalDay(date, body));
+      } catch (err) {
+        json(res, 400, { error: (err as Error).message });
+      }
+    },
+  ],
   /**
    * The owner's note for a day, and their corrections to what the model wrote.
    *

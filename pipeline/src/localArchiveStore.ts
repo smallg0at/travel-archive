@@ -1,9 +1,9 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { dataFile } from "./paths.js";
 import { writeFileAtomic } from "./atomicWrite.js";
-import type { ArchiveIndexFile, PhotoShard, SearchIndexFile } from "@travel-archive/shared";
-import { SCHEMA_VERSION } from "@travel-archive/shared";
+import type { ArchiveIndexFile, PhotoShard, SearchIndexFile, TranslationFile } from "@travel-archive/shared";
+import { CONTENT_LANGUAGES, SCHEMA_VERSION } from "@travel-archive/shared";
 import { assertNotShrinking, indexRecords, shardRecords } from "./writeGuard.js";
 
 /**
@@ -152,6 +152,16 @@ export async function loadLocalShard(month: string): Promise<PhotoShard> {
   return existing;
 }
 
+/** Whether a shard file physically exists, independent of the local index. */
+export async function hasLocalShard(month: string): Promise<boolean> {
+  try {
+    return (await stat(shardPath(month))).isFile();
+  } catch (error) {
+    if (isNotFound(error)) return false;
+    throw error;
+  }
+}
+
 /** Writes one local month atomically, keyed by its own `month`. Never uploaded. */
 export async function saveLocalShard(shard: PhotoShard): Promise<void> {
   const month = validateLocalMonth(shard.month);
@@ -175,4 +185,68 @@ export async function saveLocalSearchIndex(file: SearchIndexFile): Promise<numbe
   const body = JSON.stringify(file);
   await writeFileAtomic(localPath(LOCAL_SEARCH_FILE), body);
   return Buffer.byteLength(body);
+}
+
+function validateLocalLanguage(lang: string): string {
+  if (!(CONTENT_LANGUAGES as readonly string[]).includes(lang)) {
+    throw new Error(`Unsupported local translation language ${JSON.stringify(lang)}.`);
+  }
+  return lang;
+}
+
+function translationPath(lang: string, part: string): string {
+  const validLang = validateLocalLanguage(lang);
+  if (part === "index") return localPath("i18n", validLang, "index.json");
+  const validMonth = validateLocalMonth(part);
+  return localPath("i18n", validLang, "photos", `${validMonth}.json`);
+}
+
+export function emptyLocalTranslations(lang: string, part: string): TranslationFile {
+  const validLang = validateLocalLanguage(lang);
+  translationPath(validLang, part);
+  const file: TranslationFile = {
+    lang: validLang,
+    sourceLang: "en",
+    generatedAt: new Date().toISOString(),
+    entries: {},
+  };
+  if (part === "index") {
+    file.parts = [];
+    file.owner = {};
+    file.tripOwner = {};
+  }
+  return file;
+}
+
+/** Reads only `data/local/i18n`; a missing sidecar is an empty local file. */
+export async function loadLocalTranslations(lang: string, part: string): Promise<TranslationFile> {
+  const file = await readJson<TranslationFile>(translationPath(lang, part));
+  if (!file) return emptyLocalTranslations(lang, part);
+  if (file.lang !== lang || file.sourceLang !== "en") {
+    throw new Error(`Local translation metadata does not match ${lang}/${part}.`);
+  }
+  return file;
+}
+
+/** Writes a local translation sidecar atomically. No shared archive writer is involved. */
+export async function saveLocalTranslations(lang: string, part: string, file: TranslationFile): Promise<void> {
+  validateLocalLanguage(lang);
+  if (file.lang !== lang || file.sourceLang !== "en") throw new Error("Local translation metadata does not match its path.");
+  file.generatedAt = new Date().toISOString();
+  await writeFileAtomic(translationPath(lang, part), JSON.stringify(file, null, 2));
+}
+
+/** Months with a local captions sidecar; no Graph or shared metadata reads. */
+export async function localTranslationParts(lang: string): Promise<string[]> {
+  const validLang = validateLocalLanguage(lang);
+  try {
+    const files = await readdir(localPath("i18n", validLang, "photos"));
+    return files
+      .filter((name) => /^\d{4}-(0[1-9]|1[0-2])\.json$/.test(name))
+      .map((name) => name.slice(0, -5))
+      .sort();
+  } catch (error) {
+    if (isNotFound(error)) return [];
+    throw error;
+  }
 }

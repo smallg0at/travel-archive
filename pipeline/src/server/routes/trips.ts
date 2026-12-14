@@ -3,13 +3,72 @@
  */
 
 import { defineTrip, deleteTrip, editTrip, renameTrip } from "../../jobs/trip.js";
+import { defineLocalTrip, deleteLocalTrip, editLocalTrip, renameLocalTrip } from "../../jobs/localTrip.js";
 import { dismissTripSuggestion, listTripSuggestions } from "../../jobs/tripSuggest.js";
 import { json, readJsonBody, refuseIfBusy, type Route } from "../http.js";
 import * as jobs from "../jobs.js";
 import type { RouteContext } from "./context.js";
 
 /** The routes, in the order they were written; the dispatcher keeps looking after a method mismatch. */
-export const tripRoutes = (_ctx: RouteContext): Route[] => [
+export const tripRoutes = (ctx: RouteContext): Route[] => [
+  [
+    /^\/trips\/local\/define$/,
+    "POST",
+    async (req, res) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      if (refuseIfBusy(res)) return;
+      const body = await readJsonBody<{ startDate?: string; endDate?: string; name?: string }>(req);
+      try {
+        json(res, 200, await defineLocalTrip(body.startDate ?? "", body.endDate ?? "", body.name ?? ""));
+      } catch (err) {
+        json(res, 400, { error: (err as Error).message });
+      }
+    },
+  ],
+  [
+    /^\/trips\/local\/([^/]+)\/rename$/,
+    "POST",
+    async (req, res, [encodedId]) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      if (refuseIfBusy(res)) return;
+      const body = await readJsonBody<{ name?: string }>(req);
+      try {
+        await renameLocalTrip(decodeURIComponent(encodedId).replace(/^local:/, ""), body.name ?? "");
+        json(res, 200, { ok: true });
+      } catch (err) {
+        json(res, 400, { error: (err as Error).message });
+      }
+    },
+  ],
+  [
+    /^\/trips\/local\/([^/]+)\/delete$/,
+    "POST",
+    async (req, res, [encodedId]) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      if (refuseIfBusy(res)) return;
+      try {
+        await deleteLocalTrip(decodeURIComponent(encodedId).replace(/^local:/, ""));
+        json(res, 200, { ok: true });
+      } catch (err) {
+        json(res, 400, { error: (err as Error).message });
+      }
+    },
+  ],
+  [
+    /^\/trips\/local\/([^/]+)\/edit$/,
+    "POST",
+    async (req, res, [encodedId]) => {
+      if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
+      if (refuseIfBusy(res)) return;
+      const body = await readJsonBody<{ narrative?: string | null; name?: string | null; lang?: string | null }>(req);
+      try {
+        const edits = await editLocalTrip(decodeURIComponent(encodedId).replace(/^local:/, ""), body);
+        json(res, 200, { ok: true, edits });
+      } catch (err) {
+        json(res, 400, { error: (err as Error).message });
+      }
+    },
+  ],
   /**
    * A trip renamed or deleted from its page. Synchronous like the day editor:
    * one write, nothing spent. Delete keeps every day and photo — see deleteTrip.

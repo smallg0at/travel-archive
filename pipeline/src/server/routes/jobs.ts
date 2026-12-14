@@ -6,7 +6,10 @@ import { isAbsolute } from "node:path";
 import { planAnalyze, runAnalyze } from "../../jobs/analyze.js";
 import { autoSubmitStatus, collectAnalyzeBatches, listAnalyzeBatches, stopAutoSubmit, submitAnalyzeBatch } from "../../jobs/analyzeBatch.js";
 import { planLocalAnalyze, runLocalAnalyze } from "../../jobs/localAnalyze.js";
+import { planLocalOrganize, runLocalOrganize } from "../../jobs/localOrganize.js";
 import { runLocalScan } from "../../jobs/localScan.js";
+import { planLocalTrip, runLocalTrip } from "../../jobs/localTrip.js";
+import { planLocalTranslate, runLocalTranslate } from "../../jobs/localTranslate.js";
 import { planOrganize, runOrganize } from "../../jobs/organize.js";
 import { resolveRange, runScan, type ScanMode } from "../../jobs/scan.js";
 import { runScreenCaptions } from "../../jobs/screenCaptions.js";
@@ -228,7 +231,148 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
       );
     },
   ],
-
+  [
+    /^\/jobs\/local-organize\/plan$/,
+    "POST",
+    async (req, res) => {
+      if (remote(req, res)) return;
+      const body = await readJsonBody<{ only?: unknown; force?: unknown; days?: unknown }>(req);
+      if (
+        (body.only !== undefined && body.only !== null && typeof body.only !== "string") ||
+        (body.force !== undefined && typeof body.force !== "boolean") ||
+        (body.days !== undefined && body.days !== null && (!Array.isArray(body.days) || !body.days.every((day) => typeof day === "string")))
+      ) {
+        return json(res, 400, { error: "only, force or days has an invalid value" });
+      }
+      return json(
+        res,
+        200,
+        await planLocalOrganize({
+          only: (body.only as string | null | undefined) ?? null,
+          force: body.force === true,
+          days: (body.days as string[] | null | undefined) ?? null,
+        }),
+      );
+    },
+  ],
+  [
+    /^\/jobs\/local-organize$/,
+    "POST",
+    async (req, res) => {
+      if (remote(req, res)) return;
+      if (refuseIfBusy(res)) return;
+      const body = await readJsonBody<{
+        only?: unknown;
+        force?: unknown;
+        days?: unknown;
+        confirmExternalAi?: unknown;
+      }>(req);
+      if (body.confirmExternalAi !== true) {
+        return json(res, 428, {
+          error: "Confirmation required",
+          detail: "Local captions and day notes will be sent to the configured AI provider.",
+        });
+      }
+      if (
+        (body.only !== undefined && body.only !== null && typeof body.only !== "string") ||
+        (body.force !== undefined && typeof body.force !== "boolean") ||
+        (body.days !== undefined && body.days !== null && (!Array.isArray(body.days) || !body.days.every((day) => typeof day === "string")))
+      ) {
+        return json(res, 400, { error: "only, force or days has an invalid value" });
+      }
+      const opts = {
+        only: (body.only as string | null | undefined) ?? null,
+        force: body.force === true,
+        days: (body.days as string[] | null | undefined) ?? null,
+      };
+      return json(
+        res,
+        202,
+        jobs.start({ kind: "organize", run: (onProgress, signal) => runLocalOrganize(opts, onProgress, signal) }),
+      );
+    },
+  ],
+  [
+    /^\/jobs\/local-trip\/plan$/,
+    "POST",
+    async (req, res) => {
+      if (remote(req, res)) return;
+      const body = await readJsonBody<{ startDate?: unknown; endDate?: unknown; allowMissingSummaries?: unknown }>(req);
+      if (typeof body.startDate !== "string" || typeof body.endDate !== "string") {
+        return json(res, 400, { error: "startDate and endDate are required" });
+      }
+      if (body.allowMissingSummaries !== undefined && typeof body.allowMissingSummaries !== "boolean") {
+        return json(res, 400, { error: "allowMissingSummaries must be a boolean" });
+      }
+      return json(
+        res,
+        200,
+        await planLocalTrip({
+          startDate: body.startDate,
+          endDate: body.endDate,
+          name: null,
+          notes: null,
+          documents: [],
+          allowMissingSummaries: body.allowMissingSummaries === true,
+        }),
+      );
+    },
+  ],
+  [
+    /^\/jobs\/local-trip$/,
+    "POST",
+    async (req, res) => {
+      if (remote(req, res)) return;
+      if (refuseIfBusy(res)) return;
+      const body = await readJsonBody<{
+        startDate?: unknown;
+        endDate?: unknown;
+        name?: unknown;
+        notes?: unknown;
+        documents?: unknown;
+        allowMissingSummaries?: unknown;
+        confirmExternalAi?: unknown;
+      }>(req);
+      if (body.confirmExternalAi !== true) {
+        return json(res, 428, {
+          error: "Confirmation required",
+          detail: "Local captions, day notes and trip text will be sent to the configured AI provider.",
+        });
+      }
+      if (typeof body.startDate !== "string" || typeof body.endDate !== "string") {
+        return json(res, 400, { error: "startDate and endDate are required" });
+      }
+      if (
+        (body.name !== undefined && body.name !== null && typeof body.name !== "string") ||
+        (body.notes !== undefined && body.notes !== null && typeof body.notes !== "string") ||
+        (body.allowMissingSummaries !== undefined && typeof body.allowMissingSummaries !== "boolean") ||
+        (body.documents !== undefined &&
+          (!Array.isArray(body.documents) ||
+            !body.documents.every(
+              (document) =>
+                document &&
+                typeof document === "object" &&
+                typeof (document as { name?: unknown }).name === "string" &&
+                typeof (document as { text?: unknown }).text === "string",
+            )))
+      ) {
+        return json(res, 400, { error: "name, notes, documents or allowMissingSummaries has an invalid value" });
+      }
+      const opts = {
+        startDate: body.startDate,
+        endDate: body.endDate,
+        name: (body.name as string | null | undefined) ?? null,
+        notes: (body.notes as string | null | undefined) ?? null,
+        documents: (body.documents as { name: string; text: string }[] | undefined) ?? [],
+        allowMissingSummaries: body.allowMissingSummaries === true,
+      };
+      return json(
+        res,
+        202,
+        jobs.start({ kind: "trip", run: (onProgress, signal) => runLocalTrip(opts, onProgress, signal) }),
+      );
+    },
+  ],
   [
     // Describing the screenshots the allowlist keeps off the wire, on a model in
     // this machine. Its own route rather than a flag on /jobs/analyze: the two
@@ -246,6 +390,44 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
           kind: "screens",
           run: (onProgress, signal) => runScreenCaptions({ limit: body.limit }, onProgress, signal),
         }),
+      );
+    },
+  ],
+  [
+    /^\/jobs\/local-translate\/plan$/,
+    "POST",
+    async (req, res) => {
+      if (remote(req, res)) return;
+      const body = await readJsonBody<{ lang?: unknown; scope?: unknown; only?: unknown }>(req);
+      const parsed = parseTranslateOptions(body);
+      if ("error" in parsed) return json(res, 400, { error: parsed.error });
+      return json(res, 200, await planLocalTranslate(parsed));
+    },
+  ],
+  [
+    /^\/jobs\/local-translate$/,
+    "POST",
+    async (req, res) => {
+      if (remote(req, res)) return;
+      if (refuseIfBusy(res)) return;
+      const body = await readJsonBody<{
+        lang?: unknown;
+        scope?: unknown;
+        only?: unknown;
+        confirmExternalAi?: unknown;
+      }>(req);
+      if (body.confirmExternalAi !== true) {
+        return json(res, 428, {
+          error: "Confirmation required",
+          detail: "Local captions and day/trip text will be sent to the configured AI provider.",
+        });
+      }
+      const parsed = parseTranslateOptions(body);
+      if ("error" in parsed) return json(res, 400, { error: parsed.error });
+      return json(
+        res,
+        202,
+        jobs.start({ kind: "translate", run: (onProgress, signal) => runLocalTranslate(parsed, onProgress, signal) }),
       );
     },
   ],

@@ -7,6 +7,8 @@ import { redactShardForGuest } from "../src/server/shardView.js";
 import { systemRoutes } from "../src/server/routes/system.js";
 import { jobRoutes } from "../src/server/routes/jobs.js";
 import { syncRoutes } from "../src/server/routes/sync.js";
+import { contentRoutes } from "../src/server/routes/content.js";
+import { tripRoutes } from "../src/server/routes/trips.js";
 import type { RouteContext } from "../src/server/routes/context.js";
 import type { Route } from "../src/server/http.js";
 
@@ -73,6 +75,19 @@ async function call(routes: Route[], path: string, who: string): Promise<{ statu
   return { status: r.status(), body: r.body() };
 }
 
+async function callPost(
+  routes: Route[],
+  path: string,
+  who: string,
+  body: unknown,
+): Promise<{ status: number; body: string }> {
+  const [pattern, , handler] = route(routes, path, "POST");
+  const target = postReq(who, path, body);
+  const r = res();
+  await handler(target, r.response, pattern.exec(path)?.slice(1) ?? [], ctx);
+  return { status: r.status(), body: r.body() };
+}
+
 const LOCAL = "127.0.0.1";
 const REMOTE = "192.168.1.40";
 
@@ -97,6 +112,23 @@ describe("answers about the machine are local only", () => {
     const local = await call(jobs, "/jobs", LOCAL);
     expect(local.status).toBe(200);
     expect(Array.isArray(JSON.parse(local.body))).toBe(true);
+  });
+
+  it("hides local day and trip write routes from LAN readers", async () => {
+    const content = contentRoutes(ctx);
+    const trips = tripRoutes(ctx);
+    expect((await callPost(content, "/days/local/2025-04-12", REMOTE, { summary: "leak" })).status).toBe(404);
+    for (const [path, body] of [
+      ["/trips/local/define", { startDate: "2025-04-12", endDate: "2025-04-12", name: "Trip" }],
+      ["/trips/local/local-trip-x/rename", { name: "Trip" }],
+      ["/trips/local/local-trip-x/edit", { narrative: "Trip text" }],
+      ["/trips/local/local-trip-x/delete", {}],
+    ] as const) {
+      expect((await callPost(trips, path, REMOTE, body)).status, path).toBe(404);
+    }
+    for (const path of ["/jobs/local-organize", "/jobs/local-trip", "/jobs/local-translate"]) {
+      expect((await callPost(jobRoutes(ctx), path, REMOTE, { confirmExternalAi: true })).status, path).toBe(403);
+    }
   });
 });
 

@@ -41,7 +41,7 @@ import { NATIVE_LANGUAGE, saveNativeText } from "./translate.js";
  * is one of the home ones — so the whole day was labelled with home in the app
  * and handed to the summarizer as such.
  */
-function dominantPlace(photos: PhotoRecord[]): string | null {
+export function dominantPlace(photos: PhotoRecord[]): string | null {
   const counts = new Map<string, number>();
   for (const photo of photos) {
     if (photo.place) counts.set(photo.place, (counts.get(photo.place) ?? 0) + 1);
@@ -91,7 +91,7 @@ function sameShot(a: PhotoRecord, b: PhotoRecord): boolean {
   return gap <= DOUBLE_TAP_SECONDS;
 }
 
-function claimOnce(segments: DaySegment[], photos: Record<string, PhotoRecord>): DaySegment[] {
+export function claimOnce(segments: DaySegment[], photos: Record<string, PhotoRecord>): DaySegment[] {
   const usedPhotos = new Set<string>();
   const usedGroups = new Set<string>();
 
