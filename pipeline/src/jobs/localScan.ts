@@ -86,12 +86,12 @@ export async function runLocalScan(
   signal?: AbortSignal,
 ): Promise<LocalScanOutcome> {
   onProgress({ phase: "loading", message: `Loading local index for ${source.label}...` });
-  const index = await loadLocalIndex();
+  const index = await loadLocalIndex(source.sourceId);
   const priorShards = new Map<string, PhotoShard>();
   const priorById = new Map<string, PhotoRecord>();
 
   for (const summary of index.months) {
-    const shard = await loadLocalShard(summary.month);
+    const shard = await loadLocalShard(source.sourceId, summary.month);
     priorShards.set(summary.month, shard);
     for (const [id, photo] of Object.entries(shard.photos)) priorById.set(id, photo);
   }
@@ -146,7 +146,7 @@ export async function runLocalScan(
   // duplicate temporarily rather than losing the only copy.
   for (const [i, month] of [...freshByMonth.keys()].sort().entries()) {
     if (signal?.aborted) break;
-    const shard = priorShards.get(month) ?? (await loadLocalShard(month)) ?? emptyLocalShard(month);
+    const shard = priorShards.get(month) ?? (await loadLocalShard(source.sourceId, month)) ?? emptyLocalShard(month);
     const before = stable(shard.photos);
     for (const photo of freshByMonth.get(month) ?? []) shard.photos[photo.id] = photo;
     const photos = Object.values(shard.photos);
@@ -160,7 +160,7 @@ export async function runLocalScan(
       continue;
     }
 
-    await saveLocalShard(shard);
+    await saveLocalShard(source.sourceId, shard);
     summaries.set(month, summarize(shard));
     changed = true;
     onProgress({
@@ -197,7 +197,7 @@ export async function runLocalScan(
       const photos = Object.values(shard.photos);
       assignLocalDuplicates(photos);
       flagGpsOutliersByDay(photos);
-      await saveLocalShard(shard);
+      await saveLocalShard(source.sourceId, shard);
       summaries.set(month, summarize(shard));
       changed = true;
     }
@@ -213,9 +213,9 @@ export async function runLocalScan(
   };
   const indexChanged = stable(nextIndex.months) !== stable(index.months) || changed;
   if (indexChanged) {
-    await saveLocalIndex(nextIndex);
+    await saveLocalIndex(source.sourceId, nextIndex);
   }
-  await buildLocalHomeIndex(onProgress);
+  await buildLocalHomeIndex(source.sourceId, onProgress);
 
   onProgress({
     phase: "done",

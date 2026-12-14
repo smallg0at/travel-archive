@@ -26,6 +26,10 @@ export interface LocalOrganizeDependencies {
   tripRanges?: { startDate: string; endDate: string }[];
 }
 
+export interface LocalOrganizeOptions extends OrganizeOptions {
+  sourceId: string;
+}
+
 export interface LocalOrganizeResult extends Record<string, number> {
   days: number;
   summarized: number;
@@ -49,13 +53,15 @@ interface LocalOrganizeContext {
   byDay: Map<string, string[]>;
 }
 
-async function localContext(readOnlyTripDefs = false): Promise<LocalOrganizeContext> {
-  const index = await loadLocalIndex();
-  const trips = readOnlyTripDefs ? await readLocalTripDefinitions(index) : await loadLocalTripDefinitions(index);
+async function localContext(sourceId: string, readOnlyTripDefs = false): Promise<LocalOrganizeContext> {
+  const index = await loadLocalIndex(sourceId);
+  const trips = readOnlyTripDefs
+    ? await readLocalTripDefinitions(sourceId, index)
+    : await loadLocalTripDefinitions(sourceId, index);
   const shards = new Map<string, PhotoShard>();
   const photos: Record<string, PhotoRecord> = {};
   for (const summary of index.months) {
-    const shard = await loadLocalShard(summary.month);
+    const shard = await loadLocalShard(sourceId, summary.month);
     shards.set(summary.month, shard);
     Object.assign(photos, shard.photos);
   }
@@ -98,8 +104,8 @@ function decideLocalDays(
 }
 
 /** Free preview over local shards; it never authenticates or calls a provider. */
-export async function planLocalOrganize(opts: OrganizeOptions): Promise<OrganizePlan> {
-  const context = await localContext(true);
+export async function planLocalOrganize(opts: LocalOrganizeOptions): Promise<OrganizePlan> {
+  const context = await localContext(opts.sourceId, true);
   const plan: OrganizePlan = {
     rewrite: 0,
     reuse: 0,
@@ -125,14 +131,14 @@ export async function planLocalOrganize(opts: OrganizeOptions): Promise<Organize
 }
 
 export async function runLocalOrganize(
-  opts: OrganizeOptions,
+  opts: LocalOrganizeOptions,
   onProgress: ProgressFn,
   signal?: AbortSignal,
   deps: LocalOrganizeDependencies = {},
 ): Promise<LocalOrganizeResult> {
   onProgress({ phase: "planning", message: "Loading local archive..." });
   await (deps.assertGazetteerReady ?? assertGazetteerReady)();
-  const context = await localContext();
+  const context = await localContext(opts.sourceId);
   const provider = deps.provider ?? getProvider();
   const decisions = decideLocalDays(context, opts, deps.tripRanges);
   const result: LocalOrganizeResult = {
@@ -163,7 +169,7 @@ export async function runLocalOrganize(
       context.trips,
       context.index.sections,
     );
-    await saveLocalIndex(context.index);
+    await saveLocalIndex(opts.sourceId, context.index);
     checkpointed = true;
     savedDays = days.length;
     savedResult = { ...result };
@@ -297,8 +303,8 @@ export async function runLocalOrganize(
     result.trips = context.index.sections.filter((section) => section.kind === "trip").length;
     result.months = context.index.sections.filter((section) => section.kind === "month").length;
     if (checkpointed) {
-      await buildLocalSearchIndex(onProgress);
-      await buildLocalHomeIndex(onProgress);
+      await buildLocalSearchIndex(opts.sourceId, onProgress);
+      await buildLocalHomeIndex(opts.sourceId, onProgress);
     }
     onProgress({ phase: "cancelled", message: "Cancelled before writing the remaining local days." });
     return result;
@@ -310,9 +316,9 @@ export async function runLocalOrganize(
     context.trips,
     context.index.sections,
   );
-  await saveLocalIndex(context.index);
-  await buildLocalSearchIndex(onProgress);
-  await buildLocalHomeIndex(onProgress);
+  await saveLocalIndex(opts.sourceId, context.index);
+  await buildLocalSearchIndex(opts.sourceId, onProgress);
+  await buildLocalHomeIndex(opts.sourceId, onProgress);
   result.days = days.length;
   result.trips = context.index.sections.filter((section) => section.kind === "trip").length;
   result.months = context.index.sections.filter((section) => section.kind === "month").length;

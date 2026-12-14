@@ -1,7 +1,15 @@
-import type { ArchiveIndexFile, DayExcursion, DayRecord, MonthSummary, PhotoRecord, TripRecord } from "@travel-archive/shared";
+import type {
+  ArchiveIndexFile,
+  DayExcursion,
+  DayRecord,
+  DaySourceGroup,
+  MonthSummary,
+  PhotoRecord,
+  TripRecord,
+} from "@travel-archive/shared";
 import { icon } from "./icons";
 import { loadHomeIndex, loadMonth, SignInRequiredError } from "./archiveData";
-import { el, lazyImg } from "./photoUi";
+import { appendPhotoSourceBadge, el, lazyImg } from "./photoUi";
 import { openPhoto, syncPhotoRoute } from "./viewer";
 import { setBaseView, setIndex, splitPhoto } from "./photoRoute";
 import { renderDayBody } from "./render";
@@ -12,6 +20,12 @@ import { renderTripMap } from "./tripMap";
 import { releaseThumbnails } from "./graphPhoto";
 import { thumbnailSource } from "./photoSource";
 import { canWrite, checkHealth, setPin as savePin, servedByJobServer, serverCanFetch, syncStatus } from "./backend";
+import {
+  activeLocalSourceId,
+  canGenerateForCurrentArchive,
+  currentArchiveSourceKey,
+  localSourceLabel,
+} from "./archiveSource";
 import { releaseSettings, showSettings } from "./settings";
 import { showGenerate, whenGenerationReady } from "./tripMode";
 import { canPrint, printView } from "./print";
@@ -252,6 +266,7 @@ function renderAlbumGrid(photos: PhotoRecord[]): HTMLElement {
     });
     imgs.push(img);
     cell.appendChild(img);
+    appendPhotoSourceBadge(cell, photo);
     grid.appendChild(cell);
   }
   return grid;
@@ -348,6 +363,40 @@ function modeToggle(mode: DayMode, onPick: (mode: DayMode) => void): HTMLElement
   return wrap;
 }
 
+type DaySourceFilter = { kind: "onedrive" } | { kind: "local"; sourceId: string };
+
+function sourceKeyForGroup(group: DaySourceGroup): string {
+  return group.kind === "local" ? `local:${group.sourceId}` : "onedrive";
+}
+
+function sourceLabelForGroup(group: DaySourceGroup): string {
+  return group.kind === "local"
+    ? localSourceLabel(group.sourceId) ?? group.sourceId
+    : ui.settings.oneDrive;
+}
+
+function dayFromSourceGroup(day: DayRecord, group: DaySourceGroup): DayRecord {
+  return {
+    ...day,
+    place: group.place,
+    summary: group.summary,
+    note: group.note ?? null,
+    summarizedNote: group.summarizedNote ?? null,
+    edits: group.edits ?? null,
+    segments: group.segments,
+    photoIds: group.photoIds,
+    summarizedPhotoIds: group.summarizedPhotoIds,
+    sourceGroups: undefined,
+  };
+}
+
+function sourceFilterForTrip(trip: TripRecord): DaySourceFilter {
+  const composite = /^local:([^:]+):/.exec(trip.id);
+  if (composite) return { kind: "local", sourceId: composite[1] };
+  const localSourceId = activeLocalSourceId();
+  return localSourceId ? { kind: "local", sourceId: localSourceId } : { kind: "onedrive" };
+}
+
 function renderDaySection(
   date: string,
   photos: PhotoRecord[],
@@ -355,10 +404,38 @@ function renderDaySection(
   byId: Record<string, PhotoRecord>,
   layout: "trip" | "album",
   excursion?: DayExcursion,
+  sourceFilter?: DaySourceFilter,
 ): HTMLElement {
-  // In the reader's language, with their hand edits in it over the top — and
-  // so the editors below open on the text they are actually looking at.
-  day = day && locDay(day);
+  const compositeGroups = day?.sourceGroups;
+  const groups = compositeGroups?.filter(
+    (group) =>
+      !sourceFilter ||
+      (sourceFilter.kind === "onedrive"
+        ? group.kind === "onedrive"
+        : group.kind === "local" && group.sourceId === sourceFilter.sourceId),
+  ) ?? [];
+  const sourceViews = groups.map((group) => {
+    const sourceKey = sourceKeyForGroup(group);
+    const sourceId = group.kind === "local" ? group.sourceId : undefined;
+    return {
+      sourceId,
+      sourceKey,
+      label: sourceLabelForGroup(group),
+      day: locDay(dayFromSourceGroup(day!, group), sourceKey),
+    };
+  });
+  if (!sourceViews.length && day) {
+    const sourceId = sourceFilter?.kind === "local" ? sourceFilter.sourceId : activeLocalSourceId() ?? undefined;
+    const sourceKey = sourceId ? `local:${sourceId}` : sourceFilter?.kind === "onedrive" ? "onedrive" : currentArchiveSourceKey();
+    sourceViews.push({
+      sourceId,
+      sourceKey,
+      label: sourceId ? localSourceLabel(sourceId) ?? sourceId : ui.settings.oneDrive,
+      day: locDay(day, sourceKey),
+    });
+  }
+  const sourceSeparated = !!compositeGroups;
+  day = sourceViews[0]?.day;
   const section = el<HTMLElement>(`<section class="day-page"></section>`);
   // So search results, and anything else holding only a date, can scroll to it.
   section.id = dayAnchor(date);
@@ -394,20 +471,42 @@ function renderDaySection(
   } else {
     header.querySelector(".day-title")!.textContent = formatDayHeading(date);
     header.querySelector(".day-meta")!.textContent =
-      `${ui.common.photos(photos.length)}${day?.place ? ` · ${day.place}` : ""}`;
+      `${ui.common.photos(photos.length)}${day?.place ? ` · ${loc(day.place, sourceViews[0]?.sourceKey)}` : ""}`;
   }
 
-  if (day?.summary) {
+  if (sourceSeparated) {
+    const groupsNode = el<HTMLDivElement>(`<div class="day-source-groups"></div>`);
+    for (const view of sourceViews) {
+      const groupNode = el<HTMLDivElement>(`
+        <div class="day-source-group">
+          <div class="day-source-heading"><span class="day-source-label"></span><span class="day-source-place"></span></div>
+        </div>
+      `);
+      groupNode.querySelector(".day-source-label")!.textContent = view.label;
+      const place = groupNode.querySelector<HTMLElement>(".day-source-place")!;
+      place.textContent = view.day.place ? loc(view.day.place, view.sourceKey) : "";
+      place.hidden = !place.textContent;
+      if (view.day.summary) {
+        section.classList.add("is-summarized");
+        const summary = el<HTMLDivElement>(`<div class="day-summary"></div>`);
+        summary.textContent = view.day.summary;
+        groupNode.appendChild(summary);
+      }
+      addDayControls(groupNode, view.day, view.sourceId);
+      groupsNode.appendChild(groupNode);
+    }
+    if (sourceViews.length) header.appendChild(groupsNode);
+  } else if (day?.summary) {
     // Marked, not just shown: thirty days in two thousand have been written,
     // and scrolling a month gave no way to tell which without reading.
     section.classList.add("is-summarized");
     const summary = el<HTMLDivElement>(`<div class="day-summary"></div>`);
-    summary.textContent = loc(day.summary);
+    summary.textContent = day.summary;
     header.appendChild(summary);
   }
   // Only a day `organize` has actually written can be corrected — there is no
   // record to patch for a day that is still a plain grid.
-  if (day) addDayControls(header, day);
+  if (day && !sourceSeparated) addDayControls(header, day, sourceViews[0]?.sourceId);
   if (excursion) section.classList.add("is-day-out");
   section.appendChild(header);
 
@@ -415,7 +514,7 @@ function renderDaySection(
   // plain chronological grid, which is the whole album before any tokens are
   // spent.
   if (layout === "trip" && day?.segments?.length) {
-    section.appendChild(renderDayBody(day, byId));
+    section.appendChild(renderDayBody(day, byId, sourceViews[0]?.sourceKey));
   } else if (excursion && day?.segments?.length) {
     // A day out can be read either way, and the switch sits in its heading.
     // Only here: every other day in a month is a grid and has nothing to
@@ -423,7 +522,23 @@ function renderDaySection(
     let mode = readDayMode();
     const box = el<HTMLDivElement>(`<div class="day-body"></div>`);
     const body = () => {
-      box.replaceChildren(mode === "trip" ? renderDayBody(day, byId) : renderAlbumGrid(photos));
+      if (mode === "gallery") {
+        box.replaceChildren(renderAlbumGrid(photos));
+      } else if (sourceSeparated) {
+        const bodies = document.createDocumentFragment();
+        for (const view of sourceViews) {
+          if (!view.day.segments.length) continue;
+          const sourceBody = el<HTMLDivElement>(`<div class="day-source-body"></div>`);
+          const label = el<HTMLDivElement>(`<div class="day-source-label"></div>`);
+          label.textContent = view.label;
+          sourceBody.appendChild(label);
+          sourceBody.appendChild(renderDayBody(view.day, byId, view.sourceKey));
+          bodies.appendChild(sourceBody);
+        }
+        box.replaceChildren(bodies);
+      } else {
+        box.replaceChildren(renderDayBody(day, byId, sourceViews[0]?.sourceKey));
+      }
     };
     header.appendChild(
       modeToggle(mode, (next) => {
@@ -477,6 +592,7 @@ function dayEntry(
   date: string,
   day: DayRecord | undefined,
   excursion?: DayExcursion,
+  sourceKey = currentArchiveSourceKey(),
 ): ContentsEntry {
   return {
     target: section,
@@ -484,7 +600,7 @@ function dayEntry(
     // A day out says where it went, in place of the day's own place: that is
     // what the row is for, and the two would otherwise be the same string.
     kicker: excursion ? ui.album.dayOut : undefined,
-    meta: excursion ? excursionPlace(excursion) : (day && locDay(day).place) || undefined,
+    meta: excursion ? excursionPlace(excursion) : (day?.place ? loc(day.place, sourceKey) : undefined),
     stops: [...section.querySelectorAll<HTMLElement>("section.stop")].map((stop) => ({
       target: stop,
       label: stop.querySelector(".stop-title")?.textContent ?? "",
@@ -503,12 +619,15 @@ function dayEntry(
  */
 async function showTrip(trip: TripRecord): Promise<void> {
   const content = document.getElementById("content")!;
-  setTitle(locTrip(trip).name);
+  const sourceFilter = sourceFilterForTrip(trip);
+  const sourceId = sourceFilter.kind === "local" ? sourceFilter.sourceId : undefined;
+  const sourceKey = sourceId ? `local:${sourceId}` : "onedrive";
+  setTitle(locTrip(trip, sourceKey).name);
   cancelLookAhead();
   releaseSettings();
   releaseActivity();
   releaseThumbnails();
-  content.replaceChildren(loadingNote(ui.common.loading(locTrip(trip).name)));
+  content.replaceChildren(loadingNote(ui.common.loading(locTrip(trip, sourceKey).name)));
 
   const months = [...new Set(trip.days.map((d) => d.date.slice(0, 7)))];
   const photos: Record<string, PhotoRecord> = {};
@@ -526,7 +645,7 @@ async function showTrip(trip: TripRecord): Promise<void> {
         return;
       }
       window.dispatchEvent(new CustomEvent("signin-required"));
-      content.replaceChildren(loadingNote(ui.common.signInToLoad(locTrip(trip).name)));
+      content.replaceChildren(loadingNote(ui.common.signInToLoad(locTrip(trip, sourceKey).name)));
       return;
     }
     // Anything else — Graph throttling, a token renewal that timed out — is a
@@ -548,17 +667,17 @@ async function showTrip(trip: TripRecord): Promise<void> {
       <div class="heading-actions"></div>
     </div>
   `);
-  header.querySelector("h1")!.textContent = locTrip(trip).name;
+  header.querySelector("h1")!.textContent = locTrip(trip, sourceKey).name;
   const photoCount = trip.days.reduce((n, d) => n + d.photoIds.length, 0);
   header.querySelector(".heading-meta")!.textContent =
     `${formatDayHeading(trip.startDate)} – ${formatDayHeading(trip.endDate)} · ${ui.common.days(trip.days.length)} · ${ui.common.photos(photoCount)}`;
   frag.appendChild(header);
   const actions = header.querySelector<HTMLDivElement>(".heading-actions")!;
-  addTripControls(header, actions, trip, trip.name);
+  addTripControls(header, actions, trip, trip.name, sourceId);
   addPinControl(actions, "trip", trip.id);
   addExportButton(actions);
 
-  const shown = locTrip(trip);
+  const shown = locTrip(trip, sourceKey);
   if (shown.narrative) {
     const narrative = el<HTMLDivElement>(`<div class="trip-narrative"></div>`);
     // Paragraph by paragraph as text nodes — this is model output and must
@@ -575,7 +694,7 @@ async function showTrip(trip: TripRecord): Promise<void> {
     const places = el<HTMLDivElement>(`<div class="trip-places"></div>`);
     for (const place of trip.places) {
       const chip = document.createElement("span");
-      chip.textContent = loc(place);
+      chip.textContent = loc(place, sourceKey);
       places.appendChild(chip);
     }
     frag.appendChild(places);
@@ -588,9 +707,9 @@ async function showTrip(trip: TripRecord): Promise<void> {
   const entries: ContentsEntry[] = [];
   for (const day of trip.days) {
     const dayPhotos = day.photoIds.map((id) => photos[id]).filter(Boolean);
-    const section = renderDaySection(day.date, dayPhotos, day, photos, "trip");
+    const section = renderDaySection(day.date, dayPhotos, day, photos, "trip", undefined, sourceFilter);
     frag.appendChild(section);
-    entries.push(dayEntry(section, day.date, day));
+    entries.push(dayEntry(section, day.date, day, undefined, sourceKey));
   }
 
   content.replaceChildren(withContents(frag, entries));
@@ -842,7 +961,7 @@ function renderNav(index: ArchiveIndexFile): void {
 
     for (const trip of sorted) {
       const row = navRow(
-        loc(trip.name),
+        locTrip(trip).name,
         num(trip.days.reduce((n, d) => n + d.photoIds.length, 0)),
         "trip",
         trip.id,
@@ -917,7 +1036,7 @@ function renderNavTools(index: ArchiveIndexFile): void {
   // than appended and then hidden. `revealBackendTools` would hide it anyway,
   // but that runs after this and after a health check; building the sidebar as
   // it should be for this client leaves no window where it exists.
-  if (canWrite()) tools.appendChild(generate);
+  if (canGenerateForCurrentArchive()) tools.appendChild(generate);
 
   const home = el<HTMLButtonElement>(
     `<button class="month-link nav-tool" id="nav-home" type="button">
@@ -1111,7 +1230,7 @@ async function revealBackendTools(): Promise<void> {
   const writable = canWrite();
   setDayEditingAvailable(writable);
   const generate = document.getElementById("nav-generate");
-  if (generate) generate.hidden = !writable;
+  if (generate) generate.hidden = !canGenerateForCurrentArchive();
   // Activity stays — a reader may watch the job — but it is trimmed inside
   // (history, batches, the cancel button): see activity.ts.
   const activity = document.getElementById("nav-activity");
@@ -1341,6 +1460,12 @@ export function captureView(): void {
     ? { kind: active.dataset.pinKind, id: active.dataset.pinId ?? "" }
     : null;
   restoreScrollTop = wantedView ? (document.getElementById("content")?.scrollTop ?? null) : null;
+}
+
+/** A source switch starts at its Home view rather than reopening an unrelated trip id. */
+export function clearCapturedView(): void {
+  wantedView = null;
+  restoreScrollTop = null;
 }
 
 export function renderAlbum(index: ArchiveIndexFile): void {

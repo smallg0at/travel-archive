@@ -116,11 +116,11 @@ describe("local home index", () => {
       photo("unplaced", { place: null, gps: null }),
     ];
     const shard: PhotoShard = { month, generatedAt: "", photos: Object.fromEntries(records.map((record) => [record.id, record])) };
-    await saveLocalShard(shard);
-    await saveLocalIndex(makeIndex(records));
+    await saveLocalShard("source-a", shard);
+    await saveLocalIndex("source-a", makeIndex(records));
 
-    const result = await buildLocalHomeIndex();
-    const homeIndex = await loadLocalHomeIndex();
+    const result = await buildLocalHomeIndex("source-a");
+    const homeIndex = await loadLocalHomeIndex("source-a");
 
     expect(result).toMatchObject({ places: 1, placed: 2, countries: 1, excursions: 0 });
     expect(homeIndex).toMatchObject({
@@ -138,12 +138,12 @@ describe("local home index", () => {
       excursions: [],
     });
     expect(await readdir(join(home, "data"))).toEqual(["local"]);
-    expect(existsSync(join(home, "data", "local", "home.json"))).toBe(true);
+    expect(existsSync(join(home, "data", "local", "sources", "source-a", "home.json"))).toBe(true);
     expect(existsSync(join(home, "data", "home.json"))).toBe(false);
   });
 
   it("does not create an empty derived file when only read", async () => {
-    await expect(loadLocalHomeIndex()).resolves.toBeNull();
+    await expect(loadLocalHomeIndex("source-a")).resolves.toBeNull();
     expect(existsSync(join(home, "data"))).toBe(false);
   });
 });

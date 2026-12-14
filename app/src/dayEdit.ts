@@ -1,10 +1,28 @@
 import type { DayRecord, DaySegment, PhotoRecord, TripRecord } from "@travel-archive/shared";
 import { icon } from "./icons";
-import { deleteTrip, editDay, editTrip, getJob, renameTrip, setPhotoTakenAt, startOrganize, startTrip, type DayPatch } from "./backend";
+import {
+  deleteTrip,
+  deleteLocalTrip,
+  editDay,
+  editLocalDay,
+  editLocalTrip,
+  editTrip,
+  getJob,
+  planLocalTrip,
+  renameLocalTrip,
+  renameTrip,
+  setPhotoTakenAt,
+  startLocalOrganize,
+  startLocalTrip,
+  startOrganize,
+  startTrip,
+  type DayPatch,
+} from "./backend";
 import { el } from "./photoUi";
 import { forgetMonths } from "./archiveData";
 import { contentLanguage, locTrip } from "./contentLang";
 import { ui } from "./i18n";
+import { activeLocalSourceId } from "./archiveSource";
 
 /**
  * Correcting what the summarizer wrote, from the page it wrote it on.
@@ -35,6 +53,10 @@ export function setDayEditingAvailable(value: boolean): void {
 /** How to redraw the archive after a regenerate. Set by main.ts. */
 export function setArchiveRefresh(fn: () => void): void {
   refresh = fn;
+}
+
+export function refreshCurrentArchive(): void {
+  refresh?.();
 }
 
 /**
@@ -94,8 +116,17 @@ async function save(action: HTMLButtonElement, patch: () => Promise<void>): Prom
  * `name` is the trip's own name, not the translation on screen, since that is
  * what gets renamed.
  */
-export function addTripControls(header: HTMLElement, actions: HTMLElement, trip: TripRecord, name: string): void {
+export function addTripControls(
+  header: HTMLElement,
+  actions: HTMLElement,
+  trip: TripRecord,
+  name: string,
+  sourceId?: string,
+): void {
   if (!available) return;
+  const compositeSourceId = /^local:([^:]+):/.exec(trip.id)?.[1];
+  const targetSourceId = sourceId ?? compositeSourceId ?? activeLocalSourceId();
+  const sourceKey = targetSourceId ? `local:${targetSourceId}` : undefined;
 
   const rename = el<HTMLButtonElement>(`
     <button class="btn-action trip-rename-btn" type="button" title="${ui.edit.renameTrip}">
@@ -139,7 +170,13 @@ export function addTripControls(header: HTMLElement, actions: HTMLElement, trip:
     panel.hidden = true;
   });
   saveBtn.addEventListener("click", async () => {
-    if (await save(saveBtn, async () => void (await renameTrip(trip.id, input.value)))) refresh?.();
+    if (
+      await save(saveBtn, async () =>
+        void (await (targetSourceId
+          ? renameLocalTrip(targetSourceId, trip.id, input.value)
+          : renameTrip(trip.id, input.value))),
+      )
+    ) refresh?.();
   });
 
   // --- The narrative itself -------------------------------------------------
@@ -180,7 +217,7 @@ export function addTripControls(header: HTMLElement, actions: HTMLElement, trip:
 
   // The narrative as it stands in the reader's language, which is what an edit
   // must start from — the record holds the original.
-  const shownStory = locTrip(trip).narrative ?? "";
+  const shownStory = locTrip(trip, sourceKey).narrative ?? "";
   area.value = shownStory;
 
   editStory.addEventListener("click", () => {
@@ -196,7 +233,9 @@ export function addTripControls(header: HTMLElement, actions: HTMLElement, trip:
     await save(storySave, async () => {
       // Empty means "there is no correction" rather than "an empty story", which
       // is what the server's pruner reads it as.
-      await editTrip(trip.id, { narrative: text || null, lang: current === "en" ? null : current });
+      await (targetSourceId
+        ? editLocalTrip(targetSourceId, trip.id, { narrative: text || null, lang: current === "en" ? null : current })
+        : editTrip(trip.id, { narrative: text || null, lang: current === "en" ? null : current }));
     });
     refresh?.();
   });
@@ -222,6 +261,13 @@ export function addTripControls(header: HTMLElement, actions: HTMLElement, trip:
   const regen = el<HTMLDivElement>(`
     <div class="day-editor trip-regen-editor" hidden>
       <p class="set-note">${ui.edit.regenerateNote}</p>
+      <button type="button" class="trip-regen-estimate" hidden>${ui.generate.localTripEstimate}</button>
+      <p class="set-note trip-regen-plan" hidden></p>
+      <label class="job-check trip-local-confirm" hidden>
+        <input type="checkbox" />
+        <span>${ui.generate.localAiConfirm}</span>
+      </label>
+      <p class="day-editor-note trip-regen-status" hidden></p>
       <label class="day-field">
         <span>${ui.edit.regenerateNotesLabel}</span>
         <textarea class="trip-regen-notes" rows="3"></textarea>
@@ -230,6 +276,12 @@ export function addTripControls(header: HTMLElement, actions: HTMLElement, trip:
     </div>
   `);
   const notesArea = regen.querySelector<HTMLTextAreaElement>(".trip-regen-notes")!;
+  const localConfirm = regen.querySelector<HTMLInputElement>(".trip-local-confirm input")!;
+  const regenStatus = regen.querySelector<HTMLParagraphElement>(".trip-regen-status")!;
+  const regenPlan = regen.querySelector<HTMLParagraphElement>(".trip-regen-plan")!;
+  const regenEstimate = regen.querySelector<HTMLButtonElement>(".trip-regen-estimate")!;
+  localConfirm.closest("label")!.hidden = !targetSourceId;
+  regenEstimate.hidden = !targetSourceId;
   const regenGo = button(ui.edit.regenerateRun, "day-save");
   const regenCancel = button(ui.common.cancel, "day-cancel");
   regen.querySelector(".day-editor-actions")!.append(regenGo, regenCancel);
@@ -241,18 +293,43 @@ export function addTripControls(header: HTMLElement, actions: HTMLElement, trip:
   });
   regenCancel.addEventListener("click", () => {
     notesArea.value = "";
+    localConfirm.checked = false;
+    regenStatus.hidden = true;
     regen.hidden = true;
   });
+  regenEstimate.addEventListener("click", async () => {
+    if (!targetSourceId) return;
+    regenPlan.hidden = false;
+    regenPlan.textContent = ui.common.checking;
+    try {
+      const plan = await planLocalTrip(targetSourceId, {
+        startDate: trip.startDate,
+        endDate: trip.endDate,
+      });
+      regenPlan.textContent = ui.generate.localTripPlan(plan.days, plan.missingSummaries, plan.modelCalls);
+    } catch (err) {
+      regenPlan.textContent = ui.generate.couldNotEstimate((err as Error).message);
+    }
+  });
   regenGo.addEventListener("click", async () => {
+    if (targetSourceId && !localConfirm.checked) {
+      regenStatus.hidden = false;
+      regenStatus.textContent = ui.generate.localAiNeeded;
+      return;
+    }
     await save(regenGo, async () => {
-      await startTrip({
+      const request = {
         startDate: trip.startDate,
         endDate: trip.endDate,
         name: trip.name,
         notes: notesArea.value.trim() || undefined,
-      });
+      };
+      await (targetSourceId
+        ? startLocalTrip(targetSourceId, { ...request, confirmExternalAi: true })
+        : startTrip(request));
     });
     notesArea.value = "";
+    localConfirm.checked = false;
     regen.hidden = true;
     refresh?.();
   });
@@ -271,7 +348,11 @@ export function addTripControls(header: HTMLElement, actions: HTMLElement, trip:
     }
     clearTimeout(armed);
     armed = null;
-    if (await save(remove, async () => void (await deleteTrip(trip.id)))) refresh?.();
+    if (
+      await save(remove, async () =>
+        void (await (targetSourceId ? deleteLocalTrip(targetSourceId, trip.id) : deleteTrip(trip.id))),
+      )
+    ) refresh?.();
   });
 }
 
@@ -282,8 +363,9 @@ export function addTripControls(header: HTMLElement, actions: HTMLElement, trip:
  * only channel for what no photograph carries, and it survives every future
  * run, so it earns a permanent place rather than a per-run text box.
  */
-export function addDayControls(header: HTMLElement, day: DayRecord): void {
+export function addDayControls(header: HTMLElement, day: DayRecord, sourceId?: string): void {
   if (!available) return;
+  const targetSourceId = sourceId ?? activeLocalSourceId();
 
   const bar = el<HTMLDivElement>(`<div class="day-tools"></div>`);
   const edit = button(ui.common.edit, "day-edit-open");
@@ -300,6 +382,10 @@ export function addDayControls(header: HTMLElement, day: DayRecord): void {
         <span>${ui.edit.summaryLabel}</span>
         <textarea rows="4" class="day-summary-edit"></textarea>
       </label>
+      <label class="job-check day-local-confirm" hidden>
+        <input type="checkbox" />
+        <span>${ui.generate.localAiConfirm}</span>
+      </label>
       <div class="day-editor-actions"></div>
       <p class="day-editor-note" hidden></p>
     </div>
@@ -307,6 +393,8 @@ export function addDayControls(header: HTMLElement, day: DayRecord): void {
   const note = panel.querySelector<HTMLTextAreaElement>(".day-note")!;
   const summary = panel.querySelector<HTMLTextAreaElement>(".day-summary-edit")!;
   const status = panel.querySelector<HTMLParagraphElement>(".day-editor-note")!;
+  const localConfirm = panel.querySelector<HTMLInputElement>(".day-local-confirm input")!;
+  panel.querySelector<HTMLElement>(".day-local-confirm")!.hidden = !targetSourceId;
   const actions = panel.querySelector<HTMLDivElement>(".day-editor-actions")!;
 
   const reset = () => {
@@ -328,6 +416,7 @@ export function addDayControls(header: HTMLElement, day: DayRecord): void {
 
   cancel.addEventListener("click", () => {
     reset();
+    localConfirm.checked = false;
     panel.hidden = true;
     edit.textContent = ui.common.edit;
   });
@@ -346,7 +435,9 @@ export function addDayControls(header: HTMLElement, day: DayRecord): void {
     }
 
     const ok = await save(saveBtn, async () => {
-      const result = await editDay(day.date, inReadersLanguage(patch));
+      const result = await (targetSourceId
+        ? editLocalDay(targetSourceId, day.date, inReadersLanguage(patch))
+        : editDay(day.date, inReadersLanguage(patch)));
       day.note = result.note;
       // A `null` handed the text back to the translation, which only a reload
       // redraws — so the page keeps what it shows rather than blanking it.
@@ -362,6 +453,11 @@ export function addDayControls(header: HTMLElement, day: DayRecord): void {
   });
 
   regen.addEventListener("click", async () => {
+    if (targetSourceId && !localConfirm.checked) {
+      status.hidden = false;
+      status.textContent = ui.generate.localAiNeeded;
+      return;
+    }
     status.hidden = false;
     status.textContent = ui.edit.rewriting;
     regen.disabled = true;
@@ -369,7 +465,9 @@ export function addDayControls(header: HTMLElement, day: DayRecord): void {
       // Forced: pressing this button *is* the intent to pay for a rewrite, and
       // without it a day whose note has not changed would be judged unchanged
       // and silently do nothing — the "0 day(s) summarized" trap again.
-      let job = await startOrganize({ days: [day.date], force: true });
+      let job = await (targetSourceId
+        ? startLocalOrganize(targetSourceId, { days: [day.date], force: true, confirmExternalAi: true })
+        : startOrganize({ days: [day.date], force: true }));
       while (job.status === "running" || job.status === "queued") {
         await new Promise((r) => setTimeout(r, 1500));
         job = (await getJob(job.id)) ?? job;
@@ -387,6 +485,7 @@ export function addDayControls(header: HTMLElement, day: DayRecord): void {
       status.textContent = ui.edit.rewriteFailed((err as Error).message);
     } finally {
       regen.disabled = false;
+      localConfirm.checked = false;
     }
   });
 
@@ -400,8 +499,15 @@ export function addDayControls(header: HTMLElement, day: DayRecord): void {
  * the stored edit is anchored to — see `StopEdit`. A stop with no photos cannot
  * be corrected, and there is nothing sensible to anchor to, so it is skipped.
  */
-export function addStopControls(head: HTMLElement, section: HTMLElement, date: string, segment: DaySegment): void {
+export function addStopControls(
+  head: HTMLElement,
+  section: HTMLElement,
+  date: string,
+  segment: DaySegment,
+  sourceId?: string,
+): void {
   if (!available) return;
+  const targetSourceId = sourceId ?? activeLocalSourceId();
   const anchorPhotoId = segment.photoIds[0];
   if (!anchorPhotoId) return;
 
@@ -457,7 +563,9 @@ export function addStopControls(head: HTMLElement, section: HTMLElement, date: s
     }
 
     const ok = await save(saveBtn, async () => {
-      await editDay(date, inReadersLanguage({ stops: [stop] }));
+      await (targetSourceId
+        ? editLocalDay(targetSourceId, date, inReadersLanguage({ stops: [stop] }))
+        : editDay(date, inReadersLanguage({ stops: [stop] })));
       if (stop.title !== undefined && stop.title !== null) {
         segment.title = title.value;
         section.querySelector(".stop-title")!.textContent = title.value;
@@ -511,6 +619,7 @@ let lastTimeSave: { id: string; fileName: string } | null = null;
 export function isRetimable(photo: PhotoRecord): boolean {
   return (
     available &&
+    photo.source?.kind !== "local" &&
     !!photo.takenAt &&
     (photo.dateSource === "filename" || photo.dateSource === "filename-date")
   );

@@ -6,8 +6,11 @@ import {
   LocalSourceError,
   SOURCE_MARKER_FILE,
   defaultRegistryPath,
+  LEGACY_REGISTRY_VERSION,
   inspectSourceMarker,
   isSourceId,
+  ensureRegistryVersionForSource,
+  REGISTRY_VERSION,
   markFullScan,
   normalizeRelativeDir,
   readRegistry,
@@ -192,7 +195,7 @@ describe("registry file", () => {
 
   it("reads as empty when it has never been written", async () => {
     const file = join(await tempDir(), "sources.json");
-    await expect(readRegistry(file)).resolves.toEqual({ version: 1, sources: [] });
+    await expect(readRegistry(file)).resolves.toEqual({ version: REGISTRY_VERSION, sources: [] });
   });
 
   it("refuses to read a corrupt registry instead of answering 'no sources'", async () => {
@@ -268,12 +271,32 @@ describe("registry file", () => {
       lastMountPath: null,
       lastFullScanAt: null,
     };
-    await writeRegistry({ version: 1, sources: [entry] }, file);
+    await writeRegistry({ version: REGISTRY_VERSION, sources: [entry] }, file);
 
     expect((await readdir(dir)).sort()).toEqual(["sources.json"]);
     const text = await readFile(file, "utf-8");
     expect(text.endsWith("\n")).toBe(true);
-    await expect(readRegistry(file)).resolves.toEqual({ version: 1, sources: [entry] });
+    await expect(readRegistry(file)).resolves.toEqual({ version: REGISTRY_VERSION, sources: [entry] });
+  });
+
+  it("reads v1 without writing, then upgrades it on an explicit source write", async () => {
+    const file = join(await tempDir(), "sources.json");
+    const entry: LocalSourceRegistration = {
+      sourceId: CARD_A,
+      label: "Card",
+      relativeDir: "DCIM",
+      ignore: [],
+      registeredAt: NOW,
+      lastMountPath: null,
+      lastFullScanAt: null,
+    };
+    await writeFile(file, JSON.stringify({ version: LEGACY_REGISTRY_VERSION, sources: [entry] }), "utf-8");
+
+    await expect(readRegistry(file)).resolves.toEqual({ version: LEGACY_REGISTRY_VERSION, sources: [entry] });
+    expect(JSON.parse(await readFile(file, "utf-8")).version).toBe(LEGACY_REGISTRY_VERSION);
+
+    await ensureRegistryVersionForSource(CARD_A, file);
+    await expect(readRegistry(file)).resolves.toEqual({ version: REGISTRY_VERSION, sources: [entry] });
   });
 });
 
@@ -342,7 +365,7 @@ describe("registerSource", () => {
     );
 
     expect(await readFile(join(dir, SOURCE_MARKER_FILE), "utf-8")).toBe(before);
-    await expect(readRegistry(registry)).resolves.toEqual({ version: 1, sources: [] });
+    await expect(readRegistry(registry)).resolves.toEqual({ version: REGISTRY_VERSION, sources: [] });
   });
 
   it("refuses a broken marker rather than replacing it", async () => {
@@ -354,7 +377,7 @@ describe("registerSource", () => {
 
     await rejectsCode(registerSource({ volumeRoot: root, relativeDir: "DCIM", label: "Mine", now: NOW }, registry), "invalid-marker");
     expect(await readFile(join(dir, SOURCE_MARKER_FILE), "utf-8")).toBe("not json");
-    await expect(readRegistry(registry)).resolves.toEqual({ version: 1, sources: [] });
+    await expect(readRegistry(registry)).resolves.toEqual({ version: REGISTRY_VERSION, sources: [] });
   });
 
   it("refuses a path that leaves the volume root, before writing anything", async () => {
@@ -362,7 +385,7 @@ describe("registerSource", () => {
     const root = await tempDir("volume-");
 
     await rejectsCode(registerSource({ volumeRoot: root, relativeDir: "../outside", label: "Bad", now: NOW }, registry), "invalid-path");
-    await expect(readRegistry(registry)).resolves.toEqual({ version: 1, sources: [] });
+    await expect(readRegistry(registry)).resolves.toEqual({ version: REGISTRY_VERSION, sources: [] });
     expect(await readdir(root)).toEqual([]);
   });
 
@@ -668,7 +691,7 @@ describe("scan and mount state", () => {
 
     const removed = await removeSource(entry.sourceId, registry);
     expect(removed.sourceId).toBe(entry.sourceId);
-    await expect(readRegistry(registry)).resolves.toEqual({ version: 1, sources: [] });
+    await expect(readRegistry(registry)).resolves.toEqual({ version: REGISTRY_VERSION, sources: [] });
 
     expect((await readdir(dir)).sort()).toEqual(["local-index.json", SOURCE_MARKER_FILE].sort());
     expect(await readSourceMarker(dir)).not.toBeNull();

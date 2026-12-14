@@ -48,6 +48,7 @@
           <img class="sidebar-header-icon" src="/brand/app-icon.svg" alt="" />
           <span class="sidebar-header-title">Photo Archive</span>
         </div>
+        <div id="archive-source-picker" hidden></div>
         <!-- Home, pinned above the nav: it is where the app starts, not one of
              the tools at the bottom. -->
         <div id="nav-top"></div>
@@ -100,6 +101,7 @@
           <img id="lightbox-img" alt="" draggable="false" />
           <video id="lightbox-video" controls playsinline preload="metadata" hidden></video>
           <div id="lightbox-spinner" class="spinner" hidden><span></span>Loading full resolution…</div>
+          <div id="lightbox-status" class="lightbox-status" role="status" hidden></div>
           <!--
             The stage's only permanent controls: the photograph's own actions on
             the left of a hairline, the view controls on the right. Windows'

@@ -3,9 +3,17 @@ import { DEFAULT_METADATA_FOLDER, SCHEMA_VERSION } from "@travel-archive/shared"
 import { getAccessToken, TokenRenewalError } from "./msAuth";
 import { GRAPH_BYTES_TIMEOUT_MS, graphFetch } from "./graphHttp";
 import { isLocalMachine } from "./backend";
-import { localArchiveJson } from "./backend";
+import { fetchLocalArchiveFile, localArchiveJson } from "./backend";
 import type { TranslationFile } from "@travel-archive/shared";
-import { contentLanguage, translatedMonths, useIndexTranslations, useMonthTranslations } from "./contentLang";
+import {
+  contentLanguage,
+  translatedMonths,
+  useAllSourceIndexTranslations,
+  useIndexTranslations,
+  useMonthTranslations,
+  useSourceMonthTranslations,
+} from "./contentLang";
+import { currentArchiveSource, currentArchiveSourceKey } from "./archiveSource";
 
 /**
  * Archive metadata is read straight from OneDrive at runtime, not bundled.
@@ -71,6 +79,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * load archive" over what is really just backpressure.
  */
 async function fetchMetadataJson<T>(fileName: string, localPath: string): Promise<T | null> {
+  const source = currentArchiveSource();
+  if (source.kind !== "onedrive") {
+    const path = `local/view/${localPath}?source=${encodeURIComponent(currentArchiveSourceKey())}`;
+    const result = await fetchLocalArchiveFile<T>(path);
+    if (!result.reachable) throw new ServerUnavailableError(fileName);
+    return result.data;
+  }
+
   // The local server keeps a byte-identical mirror of everything the pipeline
   // writes, so ask it first. `index.json` is 2.4MB and blocks the whole render
   // — the months a trip spans are unknown until it arrives — and over Graph it
@@ -242,9 +258,10 @@ export function forgetAllMonths(): void {
  * fresh index but kept serving the uncaptioned shards until a page refresh.
  */
 export function forgetMonths(months: string[]): void {
+  const sourceKey = currentArchiveSourceKey();
   for (const month of months) {
     shardCache.delete(month);
-    translationCache.delete(month);
+    translationCache.delete(`${sourceKey}:${month}`);
   }
 }
 
@@ -362,7 +379,16 @@ export async function loadContentTranslations(): Promise<void> {
   translationCache.clear();
   const lang = contentLanguage();
   if (lang === "en") {
-    useIndexTranslations(null);
+    if (currentArchiveSource().kind === "all") useAllSourceIndexTranslations(null, {});
+    else useIndexTranslations(null);
+    return;
+  }
+  if (currentArchiveSource().kind === "all") {
+    const view = await fetchMetadataJson<{ onedrive: TranslationFile | null; locals: Record<string, TranslationFile> }>(
+      `i18n/${lang}/index.json`,
+      `i18n/${lang}/index`,
+    ).catch(() => null);
+    useAllSourceIndexTranslations(view?.onedrive ?? null, view?.locals ?? {});
     return;
   }
   const file = await fetchMetadataJson<TranslationFile>(`i18n/${lang}/index.json`, `i18n/${lang}/index`).catch(
@@ -381,16 +407,30 @@ const translationCache = new Map<string, Promise<void>>();
 function loadMonthTranslations(month: string): Promise<void> {
   const lang = contentLanguage();
   if (lang === "en" || !translatedMonths().includes(month)) return Promise.resolve();
-  const cached = translationCache.get(month);
+  const sourceKey = currentArchiveSourceKey();
+  const cacheKey = `${sourceKey}:${month}`;
+  const cached = translationCache.get(cacheKey);
   if (cached) return cached;
-  const pending = fetchMetadataJson<TranslationFile>(`i18n/${lang}/photos/${month}.json`, `i18n/${lang}/shard/${month}`)
-    .then((file) => useMonthTranslations(month, file))
+  const pending =
+    currentArchiveSource().kind === "all"
+      ? fetchMetadataJson<{ onedrive: TranslationFile | null; locals: Record<string, TranslationFile> }>(
+          `i18n/${lang}/photos/${month}.json`,
+          `i18n/${lang}/shard/${month}`,
+        ).then((view) => {
+          useSourceMonthTranslations("onedrive", month, view?.onedrive ?? null);
+          for (const [sourceId, file] of Object.entries(view?.locals ?? {})) {
+            useSourceMonthTranslations(`local:${sourceId}`, month, file);
+          }
+        })
+      : fetchMetadataJson<TranslationFile>(`i18n/${lang}/photos/${month}.json`, `i18n/${lang}/shard/${month}`)
+          .then((file) => useMonthTranslations(month, file));
+  const handled = pending
     .catch(() => {
       // Untranslated captions are a fine fallback; try again next time.
-      translationCache.delete(month);
+      translationCache.delete(cacheKey);
     });
-  translationCache.set(month, pending);
-  return pending;
+  translationCache.set(cacheKey, handled);
+  return handled;
 }
 
 /** A month's photos, with their captions in the reader's language when there are any. */

@@ -144,6 +144,12 @@ export type PhotoSourceRef =
       pendingFingerprint?: string;
     };
 
+/** Which archive partition the owner is viewing in the desktop app. */
+export type ArchiveSourceSelection =
+  | { kind: "onedrive" }
+  | { kind: "local"; sourceId: string }
+  | { kind: "all" };
+
 export interface PhotoRecord {
   id: string;
   fileName: string;
@@ -350,8 +356,7 @@ export interface DayEdits {
  * composite read view. Each group points back to its own section and keeps its
  * edits beside the summary that owns them; the composite is never persisted.
  */
-export interface DaySourceGroup {
-  kind: PhotoSourceRef["kind"];
+interface DaySourceGroupBase {
   sectionId: string;
   sectionKind: SectionKind;
   sectionName: string;
@@ -364,6 +369,10 @@ export interface DaySourceGroup {
   photoIds: string[];
   summarizedPhotoIds: string[];
 }
+
+export type DaySourceGroup =
+  | (DaySourceGroupBase & { kind: "onedrive" })
+  | (DaySourceGroupBase & { kind: "local"; sourceId: string });
 
 /**
  * The owner's corrections to a trip narrative, which a re-run must not throw away.
@@ -651,6 +660,8 @@ export interface HomeIndexFile {
  */
 export interface DayExcursion {
   date: string;
+  /** Present only when this excursion belongs to a local archive source. */
+  sourceId?: string;
   /** Where it went: the endonym of the place with most of the day's photos away from home. */
   name: string;
   nameEn: string | null;

@@ -21,6 +21,7 @@ import { mayBeAnalyzed } from "../screenshots.js";
 import { withheldFromSummaries } from "../sensitive.js";
 
 export interface LocalTripOptions {
+  sourceId: string;
   startDate: string;
   endDate: string;
   name: string | null;
@@ -76,7 +77,7 @@ async function localDates(
     (month) => month.month >= opts.startDate.slice(0, 7) && month.month <= opts.endDate.slice(0, 7),
   );
   for (const month of months) {
-    const shard = await loadLocalShard(month.month);
+    const shard = await loadLocalShard(opts.sourceId, month.month);
     for (const photo of Object.values(shard.photos)) {
       const date = photo.takenAt?.slice(0, 10);
       if (date && date >= opts.startDate && date <= opts.endDate && !days.has(date)) {
@@ -155,7 +156,7 @@ function dayGeometry(photos: PhotoRecord[]): { centre: [number, number]; spanKm:
 
 export async function planLocalTrip(opts: LocalTripOptions): Promise<LocalTripPlan> {
   validateRange(opts);
-  const index = await loadLocalIndex();
+  const index = await loadLocalIndex(opts.sourceId);
   const { dates, missingSummaries, daySummaryCalls, unresolvedMissing } = await localDates(index, opts);
   if (!dates.length) throw new Error(`No local days between ${opts.startDate} and ${opts.endDate}.`);
   const willWriteNarrative = opts.allowMissingSummaries === true || unresolvedMissing * 2 <= dates.length;
@@ -179,11 +180,11 @@ export async function runLocalTrip(
   deps: LocalTripDependencies = {},
 ): Promise<LocalTripResult> {
   validateRange(opts);
-  const index = await loadLocalIndex();
+  const index = await loadLocalIndex(opts.sourceId);
   const before = await localDates(index, opts);
   if (!before.dates.length) throw new Error(`No local days between ${opts.startDate} and ${opts.endDate}.`);
 
-  const priorDefinitions = await loadLocalTripDefinitions(index);
+  const priorDefinitions = await loadLocalTripDefinitions(opts.sourceId, index);
   const def = tripDefinition(opts, priorDefinitions);
 
   if (before.missingSummaries) {
@@ -196,7 +197,7 @@ export async function runLocalTrip(
     );
     const missingDates = before.dates.filter((date) => !summarizedDates.has(date));
     await runLocalOrganize(
-      { only: null, days: missingDates, force: false },
+      { sourceId: opts.sourceId, only: null, days: missingDates, force: false },
       onProgress,
       signal,
       {
@@ -212,7 +213,7 @@ export async function runLocalTrip(
     return { days: before.dates.length, narrativeChars: 0, places: 0 };
   }
 
-  const refreshed = await loadLocalIndex();
+  const refreshed = await loadLocalIndex(opts.sourceId);
   const days = rangeDays(refreshed, opts);
   const stillMissing = days.filter((day) => !day.summary).length;
   if (stillMissing && stillMissing * 2 > days.length && !opts.allowMissingSummaries) {
@@ -221,7 +222,7 @@ export async function runLocalTrip(
 
   const months = [...new Set(days.map((day) => day.date.slice(0, 7)))];
   const photosById: Record<string, PhotoRecord> = {};
-  for (const month of months) Object.assign(photosById, (await loadLocalShard(month)).photos);
+  for (const month of months) Object.assign(photosById, (await loadLocalShard(opts.sourceId, month)).photos);
 
   let previousCentre: [number, number] | null = null;
   const dayInputs: TripDayInput[] = days.map((day) => {
@@ -270,8 +271,8 @@ export async function runLocalTrip(
     ...priorDefinitions.filter((trip) => trip.id !== def.id),
     { ...def, name: narrative.name },
   ].sort((a, b) => a.startDate.localeCompare(b.startDate));
-  await writeLocalTripDefinitions(nextDefinitions);
-  const finalIndex = await loadLocalIndex();
+  await writeLocalTripDefinitions(opts.sourceId, nextDefinitions);
+  const finalIndex = await loadLocalIndex(opts.sourceId);
   finalIndex.sections = bucketDays(
     finalIndex.sections.flatMap((section) => section.days),
     nextDefinitions,
@@ -283,9 +284,9 @@ export async function runLocalTrip(
   section.narrative = narrative.narrative;
   section.places = narrative.places;
   section.narrativeGeneratedAt = new Date().toISOString();
-  await saveLocalIndex(finalIndex);
-  await buildLocalSearchIndex(onProgress);
-  await buildLocalHomeIndex(onProgress);
+  await saveLocalIndex(opts.sourceId, finalIndex);
+  await buildLocalSearchIndex(opts.sourceId, onProgress);
+  await buildLocalHomeIndex(opts.sourceId, onProgress);
   onProgress({ phase: "done", done: 1, total: 1, message: `Wrote local trip "${narrative.name}".` });
   return { days: days.length, narrativeChars: narrative.narrative.length, places: narrative.places.length };
 }
@@ -309,6 +310,7 @@ function validateLocalTripPatch(patch: unknown): asserts patch is { narrative?: 
 }
 
 export async function editLocalTrip(
+  sourceId: string,
   id: string,
   patch: { narrative?: string | null; name?: string | null; lang?: string | null },
 ): Promise<TripEdits | null> {
@@ -316,11 +318,11 @@ export async function editLocalTrip(
   const lang = patch.lang?.trim() || null;
   if (lang && !(CONTENT_LANGUAGES as readonly string[]).includes(lang)) throw new Error(`No content language "${lang}".`);
   return withArchiveLock("edit local trip", async () => {
-    const index = await loadLocalIndex();
+    const index = await loadLocalIndex(sourceId);
     const section = index.sections.find((entry): entry is TripRecord => entry.kind === "trip" && entry.id === id);
     if (!section) throw new Error(`There is no local trip "${id}".`);
     if (lang) {
-      const file = await loadLocalTranslations(lang, "index");
+      const file = await loadLocalTranslations(sourceId, lang, "index");
       file.tripOwner ??= {};
       const next = { ...(file.tripOwner[id] ?? {}) };
       if (patch.narrative !== undefined) {
@@ -334,7 +336,7 @@ export async function editLocalTrip(
       const edits = pruneTripEdits(next);
       if (edits) file.tripOwner[id] = edits;
       else delete file.tripOwner[id];
-      await saveLocalTranslations(lang, "index", file);
+      await saveLocalTranslations(sourceId, lang, "index", file);
       return edits;
     }
 
@@ -353,44 +355,50 @@ export async function editLocalTrip(
         if (!name) throw new Error("A local trip needs a name.");
         next.name = name;
         section.name = name;
-        const definitions = await loadLocalTripDefinitions(index);
+        const definitions = await loadLocalTripDefinitions(sourceId, index);
         const updated = definitions.map((trip) => (trip.id === id ? { ...trip, name } : trip));
-        await writeLocalTripDefinitions(updated);
+        await writeLocalTripDefinitions(sourceId, updated);
       }
     }
     section.edits = pruneTripEdits(next);
-    await saveLocalIndex(index);
-    await buildLocalSearchIndex(() => {});
+    await saveLocalIndex(sourceId, index);
+    await buildLocalSearchIndex(sourceId, () => {});
     return section.edits ?? null;
   });
 }
 
-export async function renameLocalTrip(id: string, name: string): Promise<void> {
+export async function renameLocalTrip(sourceId: string, id: string, name: string): Promise<void> {
   const clean = name.trim();
   if (!clean) throw new Error("A local trip needs a name.");
   await withArchiveLock("rename local trip", async () => {
-    const index = await loadLocalIndex();
+    const index = await loadLocalIndex(sourceId);
     const section = index.sections.find((entry): entry is TripRecord => entry.kind === "trip" && entry.id === id);
     if (!section) throw new Error(`There is no local trip "${id}".`);
-    const definitions = await loadLocalTripDefinitions(index);
+    const definitions = await loadLocalTripDefinitions(sourceId, index);
     if (!definitions.some((trip) => trip.id === id)) throw new Error(`There is no local trip definition "${id}".`);
     section.name = clean;
     section.edits = { ...(section.edits ?? {}), name: clean };
-    await writeLocalTripDefinitions(definitions.map((trip) => (trip.id === id ? { ...trip, name: clean } : trip)));
-    await saveLocalIndex(index);
-    await buildLocalSearchIndex(() => {});
+    await writeLocalTripDefinitions(sourceId, definitions.map((trip) => (trip.id === id ? { ...trip, name: clean } : trip)));
+    await saveLocalIndex(sourceId, index);
+    await buildLocalSearchIndex(sourceId, () => {});
   });
 }
 
-export async function defineLocalTrip(startDate: string, endDate: string, name: string): Promise<TripDefinition> {
+export async function defineLocalTrip(
+  sourceId: string,
+  startDate: string,
+  endDate: string,
+  name: string,
+): Promise<TripDefinition> {
   const clean = name.trim();
   if (!clean) throw new Error("A local trip needs a name.");
   if (!validDate(startDate) || !validDate(endDate) || endDate < startDate) {
     throw new Error("A local trip needs a start and end date in YYYY-MM-DD order.");
   }
   return withArchiveLock("define local trip", async () => {
-    const index = await loadLocalIndex();
+    const index = await loadLocalIndex(sourceId);
     const available = await localDates(index, {
+      sourceId,
       startDate,
       endDate,
       name: clean,
@@ -398,7 +406,7 @@ export async function defineLocalTrip(startDate: string, endDate: string, name: 
       documents: [],
     });
     if (!available.dates.length) throw new Error(`No local days between ${startDate} and ${endDate}.`);
-    const definitions = await loadLocalTripDefinitions(index);
+    const definitions = await loadLocalTripDefinitions(sourceId, index);
     const conflict = definitions.find((trip) => trip.startDate <= endDate && trip.endDate >= startDate);
     if (conflict) throw new Error(`That overlaps local trip "${conflict.name}" (${conflict.startDate} to ${conflict.endDate}).`);
     const definition: TripDefinition = {
@@ -408,19 +416,19 @@ export async function defineLocalTrip(startDate: string, endDate: string, name: 
       endDate,
     };
     const next = [...definitions, definition].sort((a, b) => a.startDate.localeCompare(b.startDate));
-    await writeLocalTripDefinitions(next);
+    await writeLocalTripDefinitions(sourceId, next);
     index.sections = bucketDays(index.sections.flatMap((section) => section.days), next, index.sections);
-    await saveLocalIndex(index);
-    await buildLocalSearchIndex(() => {});
-    await buildLocalHomeIndex(() => {});
+    await saveLocalIndex(sourceId, index);
+    await buildLocalSearchIndex(sourceId, () => {});
+    await buildLocalHomeIndex(sourceId, () => {});
     return definition;
   });
 }
 
-export async function deleteLocalTrip(id: string): Promise<void> {
+export async function deleteLocalTrip(sourceId: string, id: string): Promise<void> {
   await withArchiveLock("delete local trip", async () => {
-    const index = await loadLocalIndex();
-    const definitions = await loadLocalTripDefinitions(index);
+    const index = await loadLocalIndex(sourceId);
+    const definitions = await loadLocalTripDefinitions(sourceId, index);
     const next = definitions.filter((trip) => trip.id !== id);
     if (next.length === definitions.length) throw new Error(`There is no local trip "${id}".`);
     index.sections = bucketDays(
@@ -428,16 +436,16 @@ export async function deleteLocalTrip(id: string): Promise<void> {
       next,
       index.sections,
     );
-    await writeLocalTripDefinitions(next);
-    await saveLocalIndex(index);
+    await writeLocalTripDefinitions(sourceId, next);
+    await saveLocalIndex(sourceId, index);
     for (const lang of CONTENT_LANGUAGES) {
-      const translations = await loadLocalTranslations(lang, "index");
+      const translations = await loadLocalTranslations(sourceId, lang, "index");
       if (translations.tripOwner?.[id]) {
         delete translations.tripOwner[id];
-        await saveLocalTranslations(lang, "index", translations);
+        await saveLocalTranslations(sourceId, lang, "index", translations);
       }
     }
-    await buildLocalSearchIndex(() => {});
-    await buildLocalHomeIndex(() => {});
+    await buildLocalSearchIndex(sourceId, () => {});
+    await buildLocalHomeIndex(sourceId, () => {});
   });
 }

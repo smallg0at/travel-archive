@@ -11,6 +11,7 @@ import { planLocalOrganize, runLocalOrganize } from "../src/jobs/localOrganize.j
 
 let home = "";
 const previousHome = process.env.ARCHIVE_HOME;
+const SOURCE_ID = "source-a";
 
 async function useHome(): Promise<void> {
   home = await mkdtemp(join(tmpdir(), "local-organize-"));
@@ -51,7 +52,7 @@ async function seedLocalDay(): Promise<void> {
     caption: "A local caption",
     tags: ["city"],
   };
-  await saveLocalIndex({
+  await saveLocalIndex(SOURCE_ID, {
     schemaVersion: 14,
     generatedAt: new Date().toISOString(),
     months: [
@@ -66,8 +67,8 @@ async function seedLocalDay(): Promise<void> {
     ],
     sections: [],
   });
-  await saveLocalShard({ month: "2025-04", generatedAt: "", photos: { [photo.id]: photo } });
-  await writeLocalTripDefinitions([
+  await saveLocalShard(SOURCE_ID, { month: "2025-04", generatedAt: "", photos: { [photo.id]: photo } });
+  await writeLocalTripDefinitions(SOURCE_ID, [
     {
       id: localTripId("City visit", "2025-04-12"),
       name: "City visit",
@@ -80,7 +81,7 @@ async function seedLocalDay(): Promise<void> {
 describe("local organize", () => {
   it("plans without recovering trip definitions to disk", async () => {
     await useHome();
-    await saveLocalIndex({
+    await saveLocalIndex(SOURCE_ID, {
       schemaVersion: 14,
       generatedAt: "",
       months: [],
@@ -97,15 +98,15 @@ describe("local organize", () => {
       }],
     });
 
-    await planLocalOrganize({ only: null, force: false });
+    await planLocalOrganize({ sourceId: SOURCE_ID, only: null, force: false });
 
-    expect(existsSync(join(home, "data", "local", "trips.json"))).toBe(false);
+    expect(existsSync(join(home, "data", "local", "sources", SOURCE_ID, "trips.json"))).toBe(false);
   });
 
   it("plans without calling a provider and summarizes into the local index only", async () => {
     await useHome();
     await seedLocalDay();
-    const opts = { only: null, force: false };
+    const opts = { sourceId: SOURCE_ID, only: null, force: false };
     const plan = await planLocalOrganize(opts);
     expect(plan).toMatchObject({ rewrite: 1, reuse: 0 });
 
@@ -131,13 +132,13 @@ describe("local organize", () => {
       provider,
       assertGazetteerReady: async () => {},
     });
-    const index = await loadLocalIndex();
+    const index = await loadLocalIndex(SOURCE_ID);
 
     expect(result.summarized).toBe(1);
     expect(calls).toBe(1);
     expect(index.sections[0].kind).toBe("trip");
     expect(index.sections[0].days[0].summary).toBe("The local day.");
-    expect(existsSync(join(home, "data", "local", "search.json"))).toBe(true);
+    expect(existsSync(join(home, "data", "local", "sources", SOURCE_ID, "search.json"))).toBe(true);
     expect(existsSync(join(home, "data", "index.json"))).toBe(false);
     expect(existsSync(join(home, "data", "i18n"))).toBe(false);
   });
@@ -166,7 +167,7 @@ describe("local organize", () => {
       }),
     );
     const photoIds = Object.keys(photos);
-    await saveLocalIndex({
+    await saveLocalIndex(SOURCE_ID, {
       schemaVersion: 14,
       generatedAt: "",
       months: [{
@@ -179,8 +180,8 @@ describe("local organize", () => {
       }],
       sections: [],
     });
-    await saveLocalShard({ month: "2025-04", generatedAt: "", photos });
-    await writeLocalTripDefinitions([{
+    await saveLocalShard(SOURCE_ID, { month: "2025-04", generatedAt: "", photos });
+    await writeLocalTripDefinitions(SOURCE_ID, [{
       id: localTripId("Six days", "2025-04-01"),
       name: "Six days",
       startDate: "2025-04-01",
@@ -191,7 +192,7 @@ describe("local organize", () => {
     let calls = 0;
     const progress: string[] = [];
     const result = await runLocalOrganize(
-      { only: null, force: false },
+      { sourceId: SOURCE_ID, only: null, force: false },
       (event) => {
         if (event.message) progress.push(event.message);
       },
@@ -208,10 +209,10 @@ describe("local organize", () => {
       },
     );
 
-    const index = await loadLocalIndex();
+    const index = await loadLocalIndex(SOURCE_ID);
     expect(result).toMatchObject({ summarized: 5, days: 5 });
     expect(index.sections.flatMap((section) => section.days)).toHaveLength(5);
-    expect((await loadLocalSearchIndex())?.days).toHaveLength(5);
+    expect((await loadLocalSearchIndex(SOURCE_ID))?.days).toHaveLength(5);
     expect(progress.filter((message) => message.startsWith("Local search index:"))).toHaveLength(1);
   });
 });

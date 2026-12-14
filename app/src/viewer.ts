@@ -2,9 +2,10 @@ import type { Highlight, PhotoRecord } from "@travel-archive/shared";
 import { loadFullPhoto, loadLarge, loadVideoUrl, releaseFullPhoto } from "./graphPhoto";
 import { canCopyImage, copyImage } from "./clipboard";
 import { currentBaseView, photoHash, resolveSession, splitPhoto } from "./photoRoute";
-import { isLocalMachine } from "./backend";
+import { isLocalMachine, resolveLocalSource } from "./backend";
+import { localSourceLabel } from "./archiveSource";
 import { thumbnailSource } from "./photoSource";
-import { el, tagChip, transcript, transcriptOriginal } from "./photoUi";
+import { el, sourceKeyForPhoto, tagChip, transcript, transcriptOriginal } from "./photoUi";
 import { addPhotoTimeControl } from "./dayEdit";
 import { screenCaptionSlot } from "./screenCaptions";
 import { loc } from "./contentLang";
@@ -177,6 +178,7 @@ function dom() {
     img: document.getElementById("lightbox-img") as HTMLImageElement,
     video: document.getElementById("lightbox-video") as HTMLVideoElement,
     spinner: document.getElementById("lightbox-spinner")!,
+    status: document.getElementById("lightbox-status")!,
     cardPanel: document.getElementById("lightbox-card")!,
     photoPanel: document.getElementById("lightbox-photo")!,
     strip: document.getElementById("lightbox-strip")!,
@@ -272,7 +274,7 @@ function renderPhotoPanel(photo: PhotoRecord): void {
   if (photo.caption) {
     const cap = document.createElement("p");
     cap.className = "viewer-caption";
-    cap.textContent = loc(photo.caption);
+    cap.textContent = loc(photo.caption, sourceKeyForPhoto(photo));
     photoPanel.appendChild(cap);
   }
 
@@ -403,7 +405,7 @@ function renderStrip(): void {
     const photo = session.photos[i];
     const thumb = document.createElement("img");
     thumb.src = BLANK;
-    thumb.alt = loc(photo.caption) ?? "";
+    thumb.alt = loc(photo.caption, sourceKeyForPhoto(photo)) ?? "";
     thumb.className = i === at ? "current" : "";
     void loadLarge(photo.id).then((url) => {
       if (url) setSource(thumb, url);
@@ -608,9 +610,38 @@ function canPlayVideo(photo: PhotoRecord): boolean {
   return codecs.some((codec) => probe.canPlayType(`video/mp4; codecs="${codec}"`) !== "");
 }
 
+function hideLightboxStatus(): void {
+  const { status } = dom();
+  status.hidden = true;
+  status.replaceChildren();
+}
+
+/**
+ * Reports an offline local source when media fails to load. Returns true only
+ * when the failure was explained to the reader, so callers do not also fall
+ * back to a poster that will fail the same way.
+ */
+async function noteLocalSourceFailure(photo: PhotoRecord, mine: number): Promise<boolean> {
+  const source = photo.source;
+  if (source?.kind !== "local") return false;
+  let offline = false;
+  try {
+    const resolution = await resolveLocalSource(source.sourceId);
+    offline = resolution.status !== "online";
+  } catch {
+    return false;
+  }
+  if (!offline || mine !== token) return false;
+  const { status } = dom();
+  status.textContent = ui.viewer.localSourceOffline(localSourceLabel(source.sourceId) ?? source.sourceId);
+  status.hidden = false;
+  return true;
+}
+
 /** Tears the video down so the next photo does not inherit its src or audio. */
 function hideVideo(): void {
   const { video } = dom();
+  video.onerror = null;
   if (video.hidden) return;
   video.pause();
   video.removeAttribute("src");
@@ -631,11 +662,31 @@ async function showVideo(photo: PhotoRecord, mine: number): Promise<void> {
   const { img, video, spinner } = dom();
   spinner.hidden = true;
 
+  const poster = (url: string) => {
+    if (mine !== token) return;
+    img.hidden = false;
+    img.onerror = () => {
+      if (mine !== token) return;
+      void noteLocalSourceFailure(photo, mine).then((reported) => {
+        if (reported && mine === token) img.hidden = true;
+      });
+    };
+    setSource(img, url);
+  };
+
   const showPoster = () => {
     video.hidden = true;
     img.hidden = false;
+    img.onerror = null;
     void loadLarge(photo.id).then((url) => {
-      if (mine === token && url) setSource(img, url);
+      if (mine !== token) return;
+      if (url) {
+        poster(url);
+        return;
+      }
+      void noteLocalSourceFailure(photo, mine).then((reported) => {
+        if (reported && mine === token) img.hidden = true;
+      });
     });
   };
 
@@ -653,6 +704,18 @@ async function showVideo(photo: PhotoRecord, mine: number): Promise<void> {
   // changes, and setting it costs nothing.
   const videoCrossOrigin = thumbnailSource()?.crossOrigin;
   if (videoCrossOrigin) video.crossOrigin = videoCrossOrigin;
+  video.onerror = () => {
+    if (mine !== token) return;
+    void noteLocalSourceFailure(photo, mine).then((reported) => {
+      if (mine !== token) return;
+      if (reported) {
+        video.hidden = true;
+        img.hidden = true;
+        return;
+      }
+      showPoster();
+    });
+  };
   video.src = url;
   void video.play().catch(() => {
     /* Autoplay may be refused; the controls are there. */
@@ -691,6 +754,8 @@ async function show(index: number): Promise<void> {
   setZoom(1);
   resetFullWait();
   setCopyState("idle");
+  hideLightboxStatus();
+  img.onerror = null;
   // Zoom/Fit act on the image only, so they are meaningless over a video — hide
   // them for any video, poster fallback included. Copy goes with them: there is
   // no still picture of this one to put on the clipboard.
@@ -758,6 +823,7 @@ async function show(index: number): Promise<void> {
     if (mine === token) {
       spinner.hidden = true;
       // The original will not arrive; the preview is what this viewer has.
+      void noteLocalSourceFailure(photo, mine);
       settleFull?.();
     }
   });
@@ -919,12 +985,14 @@ function hide(): void {
   setCopyState("idle");
 
   img.removeAttribute("src");
+  img.onerror = null;
   img.classList.remove("preview");
   img.style.transform = "";
   delete img.dataset.full;
   img.hidden = false;
   hideVideo();
   spinner.hidden = true;
+  hideLightboxStatus();
 
   if (openObjectUrl) {
     releaseFullPhoto(openObjectUrl);

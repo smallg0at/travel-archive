@@ -25,6 +25,7 @@ import {
   getConfig,
   oobeSignIn,
   oobeState,
+  registerLocalSource,
   saveConfig,
   startScan,
   startSync,
@@ -33,6 +34,7 @@ import {
   type OobeState,
 } from "./backend";
 import { createFolderPanel, type FolderPanel } from "./photoFolder";
+import { refreshArchiveSourceOptions } from "./sourceSelector";
 
 interface ScanState {
   job: JobRecord | null;
@@ -616,6 +618,78 @@ export function showSetup(opts: { onDone: () => void }): void {
           ? ui.setup.existingDone(scan.months)
           : ui.setup.scanDone(scan.photos, scan.months ?? 0);
         card.appendChild(el(`<p class="setup-done">${done}</p>`));
+        const localSection = el<HTMLElement>(`<section class="setup-local-source"></section>`);
+        localSection.appendChild(el(`<h3>${ui.settings.localSources}</h3>`));
+        const optional = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+        optional.textContent = ui.settings.localSourceOptionalNote;
+        localSection.appendChild(optional);
+        const note = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+        note.textContent = ui.settings.localSourceAddNote;
+        localSection.appendChild(note);
+
+        const path = el<HTMLInputElement>(`
+          <input type="text" class="set-select" placeholder="${ui.settings.localSourcePathPlaceholder}"
+            autocomplete="off" spellcheck="false" />
+        `);
+        const pathField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
+        const pathLabel = el<HTMLSpanElement>(`<span></span>`);
+        pathLabel.textContent = ui.settings.localSourcePath;
+        pathField.append(pathLabel, path);
+        localSection.appendChild(pathField);
+
+        const name = el<HTMLInputElement>(`<input type="text" class="set-select" autocomplete="off" />`);
+        const nameField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
+        const nameLabel = el<HTMLSpanElement>(`<span></span>`);
+        nameLabel.textContent = ui.settings.localSourceLabel;
+        nameField.append(nameLabel, name);
+        localSection.appendChild(nameField);
+
+        const status = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
+        localSection.appendChild(status);
+        const actions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
+        const choose = el<HTMLButtonElement>(`<button type="button" class="set-btn"></button>`);
+        choose.textContent = ui.settings.localSourceChooseFolder;
+        if (window.electronAPI?.selectDirectory) {
+          choose.addEventListener("click", () => {
+            void window.electronAPI?.selectDirectory?.().then((selected) => {
+              if (!selected) return;
+              path.value = selected;
+              if (!name.value.trim()) name.value = selected.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+            });
+          });
+          actions.appendChild(choose);
+        }
+        const add = el<HTMLButtonElement>(`<button type="button" class="set-btn primary"></button>`);
+        add.textContent = ui.settings.localSourceAdd;
+        add.addEventListener("click", () => {
+          const directoryPath = path.value.trim();
+          const label =
+            name.value.trim() || directoryPath.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) || "";
+          if (!directoryPath) {
+            status.hidden = false;
+            status.textContent = ui.settings.localSourcePathRequired;
+            path.focus();
+            return;
+          }
+          add.disabled = true;
+          status.hidden = false;
+          status.textContent = ui.common.starting;
+          void registerLocalSource(directoryPath, label)
+            .then(async () => {
+              path.value = "";
+              name.value = "";
+              status.textContent = ui.settings.localSourceAdded;
+              await refreshArchiveSourceOptions();
+            })
+            .catch((error: Error) => (status.textContent = error.message))
+            .finally(() => (add.disabled = false));
+        });
+        actions.appendChild(add);
+        localSection.appendChild(actions);
+        path.addEventListener("input", () => {
+          if (!name.value.trim()) name.value = path.value.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+        });
+        card.appendChild(localSection);
         primary(ui.setup.openArchive, () => exit(opts.onDone));
       } else {
         if (existing) card.appendChild(el(`<p class="set-note">${ui.setup.existingNote}</p>`));

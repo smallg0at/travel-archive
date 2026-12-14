@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { localSourceRoutes } from "../src/server/routes/localSources.js";
 import { SOURCE_MARKER_FILE } from "../src/localSources.js";
 import type { RouteContext } from "../src/server/routes/context.js";
@@ -117,5 +117,30 @@ describe("local source management routes", () => {
       sources: { sourceId: string }[];
     };
     expect(registry.sources[0].sourceId).toBe(source.sourceId);
+
+    const selectedFolder = join(volume, "selected");
+    await mkdir(selectedFolder);
+    const selected = await call(all, "/sources/local", "POST", LOCAL, {
+      directoryPath: selectedFolder,
+      label: "Selected folder",
+    });
+    expect(selected.status).toBe(201);
+    const selectedSource = JSON.parse(selected.body) as { sourceId: string };
+    expect(existsSync(join(selectedFolder, SOURCE_MARKER_FILE))).toBe(true);
+
+    const selectedResolved = await call(all, "/sources/local/resolve", "POST", LOCAL, {
+      sourceId: selectedSource.sourceId,
+      volumeRoots: [parse(selectedFolder).root],
+    });
+    expect(selectedResolved.status).toBe(200);
+    expect(JSON.parse(selectedResolved.body)).toMatchObject({ status: "online", sourceId: selectedSource.sourceId });
+
+    expect((await call(all, "/sources/local/remove", "POST", REMOTE, { sourceId: selectedSource.sourceId })).status).toBe(404);
+    expect((await call(all, "/sources/local/remove", "POST", LOCAL, { sourceId: selectedSource.sourceId })).status).toBe(200);
+    expect(existsSync(join(selectedFolder, SOURCE_MARKER_FILE))).toBe(true);
+    const afterRemoval = JSON.parse(await readFile(join(home, "data", "local", "sources.json"), "utf-8")) as {
+      sources: { sourceId: string }[];
+    };
+    expect(afterRemoval.sources.map((entry) => entry.sourceId)).toEqual([source.sourceId]);
   });
 });

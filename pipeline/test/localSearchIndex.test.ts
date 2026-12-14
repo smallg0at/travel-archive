@@ -10,6 +10,7 @@ import { buildLocalSearchIndex } from "../src/jobs/localSearchIndex.js";
 
 const dirs: string[] = [];
 const previousHome = process.env.ARCHIVE_HOME;
+const SOURCE_ID = "source-1";
 
 async function tempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "local-search-"));
@@ -61,7 +62,7 @@ function photo(id: string, caption: string): PhotoRecord {
 describe("buildLocalSearchIndex", () => {
   it("writes local photo search rows under data/local and never creates shared search.json", async () => {
     const home = await tempDir();
-    await saveLocalIndex({
+    await saveLocalIndex(SOURCE_ID, {
       schemaVersion: SCHEMA_VERSION,
       generatedAt: new Date().toISOString(),
       months: [
@@ -76,19 +77,19 @@ describe("buildLocalSearchIndex", () => {
       ],
       sections: [],
     });
-    await saveLocalShard({
+    await saveLocalShard(SOURCE_ID, {
       month: "2025-04",
       generatedAt: new Date().toISOString(),
       photos: { "local:source-1:photo.jpg": photo("local:source-1:photo.jpg", "A Blue harbour") },
     });
 
-    const result = await buildLocalSearchIndex();
-    const search = await loadLocalSearchIndex();
+    const result = await buildLocalSearchIndex(SOURCE_ID);
+    const search = await loadLocalSearchIndex(SOURCE_ID);
 
     expect(result.photos).toBe(1);
     expect(search?.idPrefix).toBe("");
     expect(search?.photos).toEqual([["local:source-1:photo.jpg", "2025-04-03", "a blue harbour", "blue sky"]]);
-    expect(existsSync(join(home, "data", "local", "search.json"))).toBe(true);
+    expect(existsSync(join(home, "data", "local", "sources", SOURCE_ID, "search.json"))).toBe(true);
     expect(existsSync(join(home, "data", "search.json"))).toBe(false);
   });
 });

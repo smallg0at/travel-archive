@@ -10,6 +10,7 @@ import { planLocalTrip, runLocalTrip } from "../src/jobs/localTrip.js";
 
 let home = "";
 const previousHome = process.env.ARCHIVE_HOME;
+const SOURCE_ID = "source-a";
 
 async function useHome(): Promise<void> {
   home = await mkdtemp(join(tmpdir(), "local-trip-"));
@@ -27,7 +28,7 @@ async function seedPhoto(): Promise<void> {
   const photo = {
     ...localPhotoRecord(
       {
-        sourceId: "source-a",
+        sourceId: SOURCE_ID,
         relativePath: "2025-04/photo.jpg",
         fingerprint: "sha256:fixture",
         fileName: "IMG_20250412_143022.jpg",
@@ -48,7 +49,7 @@ async function seedPhoto(): Promise<void> {
     caption: "A local caption",
     tags: ["city"],
   };
-  await saveLocalIndex({
+  await saveLocalIndex(SOURCE_ID, {
     schemaVersion: 14,
     generatedAt: new Date().toISOString(),
     months: [
@@ -63,7 +64,7 @@ async function seedPhoto(): Promise<void> {
     ],
     sections: [],
   });
-  await saveLocalShard({ month: "2025-04", generatedAt: "", photos: { [photo.id]: photo } });
+  await saveLocalShard(SOURCE_ID, { month: "2025-04", generatedAt: "", photos: { [photo.id]: photo } });
 }
 
 describe("local trip narrative", () => {
@@ -71,6 +72,7 @@ describe("local trip narrative", () => {
     await useHome();
     await seedPhoto();
     const options = {
+      sourceId: SOURCE_ID,
       startDate: "2025-04-12",
       endDate: "2025-04-12",
       name: null,
@@ -112,9 +114,9 @@ describe("local trip narrative", () => {
       provider,
       assertGazetteerReady: async () => {},
     });
-    const index = await loadLocalIndex();
+    const index = await loadLocalIndex(SOURCE_ID);
     const trip = index.sections.find((section) => section.kind === "trip");
-    const search = await loadLocalSearchIndex();
+    const search = await loadLocalSearchIndex(SOURCE_ID);
 
     expect(result).toMatchObject({ days: 1, narrativeChars: "A local trip narrative.".length, places: 1 });
     expect(dayCalls).toBe(1);
@@ -123,7 +125,7 @@ describe("local trip narrative", () => {
     expect(trip?.name).toBe("Local visit");
     expect(trip?.days[0].summary).toBe("A local day.");
     expect(search?.trips).toEqual([["local-trip-trip-2025-04-12", "Local visit", "2025-04-12", "2025-04-12"]]);
-    expect(existsSync(join(home, "data", "local", "trips.json"))).toBe(true);
+    expect(existsSync(join(home, "data", "local", "sources", SOURCE_ID, "trips.json"))).toBe(true);
     expect(existsSync(join(home, "data", "index.json"))).toBe(false);
     expect(existsSync(join(home, "data", "trips.json"))).toBe(false);
     expect(existsSync(join(home, "data", "search.json"))).toBe(false);
@@ -146,6 +148,7 @@ describe("local trip narrative", () => {
     await expect(
       runLocalTrip(
         {
+          sourceId: SOURCE_ID,
           startDate: "2025-04-12",
           endDate: "2025-04-12",
           name: null,
@@ -158,7 +161,7 @@ describe("local trip narrative", () => {
       ),
     ).rejects.toThrow("provider unavailable");
 
-    const index = await loadLocalIndex();
+    const index = await loadLocalIndex(SOURCE_ID);
     expect(index.sections).toHaveLength(1);
     expect(index.sections[0]).toMatchObject({ kind: "month", days: [{ summary: "A local day." }] });
     expect(tripCalls).toBe(1);
@@ -174,6 +177,7 @@ describe("local trip narrative", () => {
     let calls = 0;
     const result = await runLocalTrip(
       {
+        sourceId: SOURCE_ID,
         startDate: "2025-04-12",
         endDate: "2025-04-12",
         name: null,

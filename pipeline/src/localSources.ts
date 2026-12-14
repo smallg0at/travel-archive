@@ -43,7 +43,8 @@ export const SOURCE_MARKER_FILE = ".travel-archive-source.json";
 /** Registry file, relative to `dataFile()`: `data/local/sources.json`. */
 export const SOURCES_FILE = "sources.json";
 
-export const REGISTRY_VERSION = 1;
+export const LEGACY_REGISTRY_VERSION = 1;
+export const REGISTRY_VERSION = 2;
 export const MARKER_VERSION = 1;
 
 /**
@@ -82,7 +83,7 @@ export interface LocalSourceRegistration {
 }
 
 export interface LocalSourcesFile {
-  version: typeof REGISTRY_VERSION;
+  version: typeof LEGACY_REGISTRY_VERSION | typeof REGISTRY_VERSION;
   sources: LocalSourceRegistration[];
 }
 
@@ -360,7 +361,7 @@ export async function readRegistry(file = defaultRegistryPath()): Promise<LocalS
     throw new LocalSourceError("registry-corrupt", `${file} is not an object`);
   }
   const record = raw as Record<string, unknown>;
-  if (record.version !== REGISTRY_VERSION) {
+  if (record.version !== LEGACY_REGISTRY_VERSION && record.version !== REGISTRY_VERSION) {
     if (typeof record.version === "number" && record.version > REGISTRY_VERSION) {
       throw new LocalSourceError("unsupported-registry-version", `version ${record.version}`);
     }
@@ -377,7 +378,7 @@ export async function readRegistry(file = defaultRegistryPath()): Promise<LocalS
     seen.add(source.sourceId);
     return source;
   });
-  return { version: REGISTRY_VERSION, sources };
+  return { version: record.version, sources };
 }
 
 /** Write the registry atomically; all mutations funnel through `serialised`. */
@@ -395,6 +396,21 @@ export async function writeRegistry(registry: LocalSourcesFile, file = defaultRe
   const next: LocalSourcesFile = { version: REGISTRY_VERSION, sources };
   await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
   return next;
+}
+
+/** Upgrade only on an explicit source write, not when the registry is merely read. */
+export function ensureRegistryVersionForSource(
+  sourceId: string,
+  file = defaultRegistryPath(),
+): Promise<void> {
+  return serialised(async () => {
+    const registry = await readRegistry(file);
+    if (
+      registry.version === REGISTRY_VERSION ||
+      !registry.sources.some((source) => source.sourceId === sourceId)
+    ) return;
+    await writeRegistry({ version: REGISTRY_VERSION, sources: registry.sources }, file);
+  });
 }
 
 function validateEntry(entry: unknown, index: number): LocalSourceRegistration {

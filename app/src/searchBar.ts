@@ -1,7 +1,7 @@
 import type { ArchiveIndexFile, SearchIndexFile } from "@travel-archive/shared";
 import { ServerUnavailableError, dayMeta, loadIndex, loadMonth, loadSearchIndex, needsSignIn } from "./archiveData";
-import { el, hydrateAll, lazyImg } from "./photoUi";
-import { localizedDayText, loc } from "./contentLang";
+import { appendPhotoSourceBadge, el, hydrateAll, lazyImg, sourceKeyForPhoto } from "./photoUi";
+import { localizedDayText, loc, sourceKeyForTripId } from "./contentLang";
 import { ensureScreenCaptions, onScreenCaptions, screenSearchRows } from "./screenCaptions";
 import { ui } from "./i18n";
 import { openPhoto } from "./viewer";
@@ -109,7 +109,7 @@ function search(
   for (const day of archive?.sections.flatMap((section) => section.days) ?? []) {
     if (matches(localizedDayText(day), terms)) hit(day.date).summaryMatched = true;
   }
-  const trips = index.trips.filter(([, name]) => matches(loc(name).toLowerCase(), terms));
+  const trips = index.trips.filter(([id, name]) => matches(loc(name, sourceKeyForTripId(id)).toLowerCase(), terms));
 
   const days = [...byDate.values()]
     .sort((a, b) => b.date.localeCompare(a.date))
@@ -235,13 +235,14 @@ async function render(query: string): Promise<void> {
         const photo = shard?.photos[id];
         if (!photo) return null;
         const thumb = lazyImg(photo, "medium", "search-thumb");
-        thumb.title = loc(photo.caption) ?? "";
+        thumb.title = loc(photo.caption, sourceKeyForPhoto(photo)) ?? "";
         thumb.addEventListener("click", () => {
           closeSearch();
           openPhoto(photo);
         });
         const cell = el<HTMLDivElement>(`<div class="search-cell"></div>`);
         cell.appendChild(thumb);
+        appendPhotoSourceBadge(cell, photo);
         host.appendChild(cell);
         return thumb;
       }),
@@ -251,9 +252,9 @@ async function render(query: string): Promise<void> {
     nodes.push(section);
   }
 
-  for (const [, name, start, end] of trips) {
+  for (const [id, name, start, end] of trips) {
     const tripBtn = el<HTMLButtonElement>(`<button type="button" class="search-trip"></button>`);
-    tripBtn.textContent = name;
+    tripBtn.textContent = loc(name, sourceKeyForTripId(id));
     tripBtn.addEventListener("click", () => closeSearch());
     const meta = el<HTMLDivElement>(`<div class="search-trip-meta"></div>`);
     meta.textContent = `${start} – ${end}`;

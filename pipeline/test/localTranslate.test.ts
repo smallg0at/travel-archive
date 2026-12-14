@@ -16,6 +16,7 @@ import { planLocalTranslate, runLocalTranslate } from "../src/jobs/localTranslat
 
 let home = "";
 const previousHome = process.env.ARCHIVE_HOME;
+const SOURCE_ID = "source-a";
 
 async function useHome(): Promise<void> {
   home = await mkdtemp(join(tmpdir(), "local-translate-"));
@@ -33,7 +34,7 @@ async function seedArchive(): Promise<void> {
   const photo = {
     ...localPhotoRecord(
       {
-        sourceId: "source-a",
+        sourceId: SOURCE_ID,
         relativePath: "2025-04/photo.jpg",
         fingerprint: "sha256:fixture",
         fileName: "IMG_20250412_143022.jpg",
@@ -54,7 +55,7 @@ async function seedArchive(): Promise<void> {
     caption: "A local caption",
     tags: ["city"],
   };
-  await saveLocalIndex({
+  await saveLocalIndex(SOURCE_ID, {
     schemaVersion: 14,
     generatedAt: "",
     months: [
@@ -86,14 +87,14 @@ async function seedArchive(): Promise<void> {
       narrativeGeneratedAt: null,
     }],
   });
-  await saveLocalShard({ month: "2025-04", generatedAt: "", photos: { [photo.id]: photo } });
+  await saveLocalShard(SOURCE_ID, { month: "2025-04", generatedAt: "", photos: { [photo.id]: photo } });
 }
 
 describe("local translate", () => {
   it("plans without provider calls and saves day/caption translations only under data/local", async () => {
     await useHome();
     await seedArchive();
-    const options = { lang: "zh-Hans", scope: "all" as const, only: null };
+    const options = { sourceId: SOURCE_ID, lang: "zh-Hans", scope: "all" as const, only: null };
     const plan = await planLocalTranslate(options);
     expect(plan).toMatchObject({ missing: 2, parts: [{ part: "index", missing: 1 }, { part: "2025-04", missing: 1 }] });
 
@@ -108,9 +109,9 @@ describe("local translate", () => {
       },
     };
     const result = await runLocalTranslate(options, () => {}, undefined, { provider });
-    const indexTranslations = await loadLocalTranslations("zh-Hans", "index");
-    const captionTranslations = await loadLocalTranslations("zh-Hans", "2025-04");
-    const localIndex = await loadLocalIndex();
+    const indexTranslations = await loadLocalTranslations(SOURCE_ID, "zh-Hans", "index");
+    const captionTranslations = await loadLocalTranslations(SOURCE_ID, "zh-Hans", "2025-04");
+    const localIndex = await loadLocalIndex(SOURCE_ID);
 
     expect(result).toMatchObject({ translated: 2, failed: 0, batches: 2 });
     expect(calls).toBe(2);
@@ -118,15 +119,15 @@ describe("local translate", () => {
     expect(Object.values(captionTranslations.entries).map((entry) => entry.t)).toEqual(["译文 A local caption"]);
     expect(indexTranslations.parts).toEqual(["2025-04"]);
     expect(localIndex.months[0].month).toBe("2025-04");
-    expect(existsSync(join(home, "data", "local", "i18n", "zh-Hans", "index.json"))).toBe(true);
-    expect(existsSync(join(home, "data", "local", "i18n", "zh-Hans", "photos", "2025-04.json"))).toBe(true);
+    expect(existsSync(join(home, "data", "local", "sources", SOURCE_ID, "i18n", "zh-Hans", "index.json"))).toBe(true);
+    expect(existsSync(join(home, "data", "local", "sources", SOURCE_ID, "i18n", "zh-Hans", "photos", "2025-04.json"))).toBe(true);
     expect(existsSync(join(home, "data", "i18n"))).toBe(false);
     expect(existsSync(join(home, "data", "index.json"))).toBe(false);
   });
 
   it("rejects invalid language or path components", async () => {
     await useHome();
-    await expect(loadLocalTranslations("../secret", "index")).rejects.toThrow("Unsupported local translation language");
-    await expect(loadLocalTranslations("zh-Hans", "../index")).rejects.toThrow("Invalid local archive month");
+    await expect(loadLocalTranslations(SOURCE_ID, "../secret", "index")).rejects.toThrow("Unsupported local translation language");
+    await expect(loadLocalTranslations(SOURCE_ID, "zh-Hans", "../index")).rejects.toThrow("Invalid local archive month");
   });
 });

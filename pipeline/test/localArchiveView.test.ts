@@ -90,27 +90,27 @@ describe("owner-only local archive view composition", () => {
     const local = index(section("month-2025-04", "month", "April 2025", day("Local summary", "local:source-a:one")), "local:source-a:one");
     cloud.schemaVersion = 13;
 
-    const result = composeArchiveIndex(cloud, local);
+    const result = composeArchiveIndex(cloud, [{ sourceId: "source-a", index: local }]);
     const cloudDay = result.sections.find((entry) => entry.id === "month-2025-04")!.days[0];
 
     expect(result.months[0]).toMatchObject({ photoCount: 2, representativeCount: 2, analyzedCount: 2, coverPhotoId: "drive!one" });
     expect(result.schemaVersion).toBe(14);
     expect(cloudDay.photoIds).toEqual(["drive!one"]);
     expect(cloudDay.summary).toBe("Cloud summary");
-    expect(cloudDay.sourceGroups?.map((group) => [group.kind, group.summary, group.edits?.summary])).toEqual([
-      ["onedrive", "Cloud summary", "Cloud summary edited"],
-      ["local", "Local summary", "Local summary edited"],
+    expect(cloudDay.sourceGroups?.map((group) => [group.kind, group.kind === "local" ? group.sourceId : null, group.summary, group.edits?.summary])).toEqual([
+      ["onedrive", null, "Cloud summary", "Cloud summary edited"],
+      ["local", "source-a", "Local summary", "Local summary edited"],
     ]);
-    expect(cloudDay.sourceGroups?.[1].sectionId).toBe("local:month-2025-04");
+    expect(cloudDay.sourceGroups?.[1].sectionId).toBe("local:source-a:month-2025-04");
     expect(result.sections).toHaveLength(1);
   });
 
   it("keeps overlapping cloud/local trip sections source-scoped without double-counting photos", () => {
     const cloud = index(section("trip-cloud", "trip", "Cloud trip", day("Cloud summary", "drive!one")), "drive!one");
     const local = index(section("local-trip-local", "trip", "Local trip", day("Local summary", "local:source-a:one")), "local:source-a:one");
-    const result = composeArchiveIndex(cloud, local);
+    const result = composeArchiveIndex(cloud, [{ sourceId: "source-a", index: local }]);
     const cloudTrip = result.sections.find((entry) => entry.id === "trip-cloud")!;
-    const localTrip = result.sections.find((entry) => entry.id === "local:local-trip-local")!;
+    const localTrip = result.sections.find((entry) => entry.id === "local:source-a:local-trip-local")!;
 
     expect(cloudTrip.days[0].photoIds).toEqual(["drive!one"]);
     expect(localTrip.days[0].photoIds).toEqual(["local:source-a:one"]);
@@ -137,13 +137,17 @@ describe("owner-only local archive view composition", () => {
         }),
       },
     };
-    const result = composePhotoShard("2025-04", cloudShard, localShard)!;
+    const result = composePhotoShard("2025-04", cloudShard, [{ sourceId: "source-a", shard: localShard }])!;
 
     expect(Object.keys(result.photos).sort()).toEqual(["drive!one", "local:source-a:one"]);
     expect(Object.keys(cloudShard.photos)).toEqual(["drive!one"]);
     expect(Object.keys(localShard.photos)).toEqual(["local:source-a:one"]);
     expect(() =>
-      composePhotoShard("2025-04", { ...cloudShard, photos: { "drive!one": photo("drive!one", { kind: "local", sourceId: "source-a", relativePath: "one.jpg", fingerprint: "sha256:one" }) } }, localShard),
+      composePhotoShard(
+        "2025-04",
+        { ...cloudShard, photos: { "drive!one": photo("drive!one", { kind: "local", sourceId: "source-a", relativePath: "one.jpg", fingerprint: "sha256:one" }) } },
+        [{ sourceId: "source-a", shard: localShard }],
+      ),
     ).toThrow("was found in the OneDrive shard");
   });
 
@@ -165,11 +169,11 @@ describe("owner-only local archive view composition", () => {
       trips: [["local-trip-trip-2025-04-12", "Local trip", date, date]],
     };
 
-    const result = composeSearchIndex(cloud, local)!;
+    const result = composeSearchIndex(cloud, [{ sourceId: "source-a", index: local }])!;
     expect(result.idPrefix).toBe("");
     expect(result.photos.map(([id]) => id)).toEqual(["drive!one", "local:source-a:one"]);
     expect(result.days).toEqual([[date, "cloud summary local summary"]]);
-    expect(result.trips.map(([id]) => id)).toEqual(["trip-cloud", "local:local-trip-trip-2025-04-12"]);
+    expect(result.trips.map(([id]) => id)).toEqual(["trip-cloud", "local:source-a:local-trip-trip-2025-04-12"]);
     expect(cloud.photos[0][0]).toBe("one");
     expect(local.trips[0][0]).toBe("local-trip-trip-2025-04-12");
   });

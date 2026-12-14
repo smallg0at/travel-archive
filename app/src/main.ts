@@ -1,4 +1,4 @@
-import { captureView, refreshDensity, renderAlbum } from "./album";
+import { captureView, clearCapturedView, refreshDensity, renderAlbum } from "./album";
 import {
   forgetAllMonths,
   forgetHomeIndex,
@@ -24,6 +24,7 @@ import { initServerStatus } from "./serverStatus";
 import { initSearch, runSearch } from "./searchBar";
 import { ensureScreenCaptions } from "./screenCaptions";
 import { requireAccess } from "./gate";
+import { initArchiveSourceSelector } from "./sourceSelector";
 
 let panelMounted = false;
 
@@ -184,6 +185,16 @@ async function main() {
   localiseShell();
   initSidebarResize();
   initSidebarNav();
+  await initArchiveSourceSelector(() => {
+    clearCapturedView();
+    history.replaceState(null, "", "#home");
+    void loadAndRender().then(() =>
+      initGeneration(() => {
+        forgetAllMonths();
+        void loadAndRender();
+      }),
+    );
+  });
   initServerStatus(health.ok, health.ok ? null : health.failure);
 
   // The title-bar search, on every view, and the one handler for a tag clicked

@@ -76,7 +76,7 @@ function selectTargets(shard: PhotoShard, sourceId: string, opts: LocalAnalyzeOp
 async function localTargets(
   opts: LocalAnalyzeOptions,
 ): Promise<{ index: Awaited<ReturnType<typeof loadLocalIndex>>; months: { month: string; targets: PhotoRecord[] }[] }> {
-  const index = await loadLocalIndex();
+  const index = await loadLocalIndex(opts.sourceId);
   const summaries = index.months.filter(
     (month) =>
       (!opts.from || month.month >= opts.from.slice(0, 7)) &&
@@ -84,7 +84,7 @@ async function localTargets(
   );
   const months: { month: string; targets: PhotoRecord[] }[] = [];
   for (const summary of summaries) {
-    const shard = await loadLocalShard(summary.month);
+    const shard = await loadLocalShard(opts.sourceId, summary.month);
     const targets = selectTargets(shard, opts.sourceId, opts);
     if (targets.length) months.push({ month: summary.month, targets });
   }
@@ -204,11 +204,11 @@ export async function runLocalAnalyze(
   for (const { month, targets } of plan) {
     if (signal?.aborted || sourceOffline) break;
     let monthChanged = false;
-    const shard = await loadLocalShard(month);
+    const shard = await loadLocalShard(opts.sourceId, month);
     const geocoded = await geocodeBeforeCaptioning(shard, targets, onProgress, signal);
     if (geocoded) {
       result.geocoded += geocoded;
-      await saveLocalShard(shard);
+      await saveLocalShard(opts.sourceId, shard);
       monthChanged = true;
       anyChanged = true;
     }
@@ -247,7 +247,7 @@ export async function runLocalAnalyze(
         shard.photos[current.id] = clearStaleDescription(current, prepared.fingerprint);
         assignLocalDuplicates(Object.values(shard.photos));
         await invalidateThumbs(current.id);
-        await saveLocalShard(shard);
+        await saveLocalShard(opts.sourceId, shard);
         result.stale++;
         result.skipped++;
         monthChanged = true;
@@ -274,7 +274,7 @@ export async function runLocalAnalyze(
         shard.photos[current.id] = updated;
         result.inherited += inheritToDuplicates(shard, updated);
         result.analyzed++;
-        await saveLocalShard(shard);
+        await saveLocalShard(opts.sourceId, shard);
         monthChanged = true;
         anyChanged = true;
         onProgress({ phase: "analyzing", done: result.analyzed, total });
@@ -288,13 +288,13 @@ export async function runLocalAnalyze(
     if (monthChanged) {
       const summary = index.months.find((entry) => entry.month === month);
       if (summary) summary.analyzedCount = Object.values(shard.photos).filter((photo) => photo.analyzedAt).length;
-      await saveLocalIndex(index);
+      await saveLocalIndex(opts.sourceId, index);
     }
   }
 
   if (anyChanged) {
-    await buildLocalSearchIndex(onProgress);
-    await buildLocalHomeIndex(onProgress);
+    await buildLocalSearchIndex(opts.sourceId, onProgress);
+    await buildLocalHomeIndex(opts.sourceId, onProgress);
   }
   onProgress({
     phase: signal?.aborted ? "cancelled" : "done",

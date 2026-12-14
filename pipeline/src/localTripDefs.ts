@@ -3,13 +3,15 @@ import type { ArchiveIndexFile } from "@travel-archive/shared";
 import { dataFile } from "./paths.js";
 import { writeFileAtomic } from "./atomicWrite.js";
 import { definitionsFromIndex, type TripDefinition } from "./tripDefs.js";
+import { isSourceId } from "./localSources.js";
+import { assertNoLegacyLocalFile } from "./localArchiveStore.js";
 
-const LOCAL_TRIPS_FILE = "local/trips.json";
 const LOCAL_TRIP_ID = /^local-trip-[a-z0-9-]+-\d{4}-\d{2}-\d{2}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-function localTripPath(): string {
-  return dataFile("local", "trips.json");
+function localTripPath(sourceId: string): string {
+  if (!isSourceId(sourceId)) throw new Error(`Invalid local source ID ${JSON.stringify(sourceId)}.`);
+  return dataFile("local", "sources", sourceId, "trips.json");
 }
 
 function validDate(date: unknown): date is string {
@@ -54,14 +56,17 @@ function validateDefinitions(value: unknown): TripDefinition[] {
   return definitions;
 }
 
-async function readStoredDefinitions(): Promise<TripDefinition[] | null> {
+async function readStoredDefinitions(sourceId: string): Promise<TripDefinition[] | null> {
   let text: string;
   try {
-    text = await readFile(localTripPath(), "utf-8");
+    text = await readFile(localTripPath(sourceId), "utf-8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      await assertNoLegacyLocalFile("trips.json");
+      return null;
+    }
     throw new Error(
-      `Could not read data/${LOCAL_TRIPS_FILE}: ${(error as Error).message}. ` +
+      `Could not read data/local/sources/${sourceId}/trips.json: ${(error as Error).message}. ` +
         "Refusing to treat a broken local trip list as empty.",
     );
   }
@@ -69,14 +74,14 @@ async function readStoredDefinitions(): Promise<TripDefinition[] | null> {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error(`Could not read data/${LOCAL_TRIPS_FILE}: invalid JSON. Refusing to treat it as empty.`);
+    throw new Error(`Could not read data/local/sources/${sourceId}/trips.json: invalid JSON. Refusing to treat it as empty.`);
   }
   return validateDefinitions(parsed);
 }
 
 /** Read-only loader for free plan previews. Recovery stays in memory. */
-export async function readLocalTripDefinitions(index?: ArchiveIndexFile): Promise<TripDefinition[]> {
-  const parsed = await readStoredDefinitions();
+export async function readLocalTripDefinitions(sourceId: string, index?: ArchiveIndexFile): Promise<TripDefinition[]> {
+  const parsed = await readStoredDefinitions(sourceId);
   if (parsed?.length) return parsed;
   const recovered = index ? definitionsFromIndex(index) : [];
   return validateDefinitions(recovered);
@@ -86,19 +91,19 @@ export async function readLocalTripDefinitions(index?: ArchiveIndexFile): Promis
  * Trip definitions for the local index. A broken file is an error; an absent
  * or empty file is recoverable from that index's trip sections only.
  */
-export async function loadLocalTripDefinitions(index?: ArchiveIndexFile): Promise<TripDefinition[]> {
-  const parsed = await readStoredDefinitions();
+export async function loadLocalTripDefinitions(sourceId: string, index?: ArchiveIndexFile): Promise<TripDefinition[]> {
+  const parsed = await readStoredDefinitions(sourceId);
   if (parsed?.length) return parsed;
   const recovered = index ? validateDefinitions(definitionsFromIndex(index)) : [];
   if (recovered.length) {
-    await writeLocalTripDefinitions(recovered);
+    await writeLocalTripDefinitions(sourceId, recovered);
     return recovered;
   }
   return [];
 }
 
-export async function writeLocalTripDefinitions(definitions: TripDefinition[]): Promise<void> {
-  await writeFileAtomic(localTripPath(), `${JSON.stringify(validateDefinitions(definitions), null, 2)}\n`);
+export async function writeLocalTripDefinitions(sourceId: string, definitions: TripDefinition[]): Promise<void> {
+  await writeFileAtomic(localTripPath(sourceId), `${JSON.stringify(validateDefinitions(definitions), null, 2)}\n`);
 }
 
 export function localTripId(name: string | null, startDate: string): string {

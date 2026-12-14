@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.send("set-theme", theme),
   getSystemAccent: (): Promise<string | null> =>
     ipcRenderer.invoke("get-system-accent"),
+  /** Pick a local photo folder. The renderer registers it separately and never scans as a side effect. */
+  selectDirectory: (): Promise<string | null> =>
+    ipcRenderer.invoke("select-directory"),
   onSystemAccentChanged: (callback: (color: string) => void): void => {
     ipcRenderer.on("system-accent-changed", (_event, color: string) => callback(color));
   },

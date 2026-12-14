@@ -42,8 +42,8 @@ describe("runLocalScan", () => {
     await addPhoto(root);
 
     const result = await scan(root, "source-1");
-    const index = await loadLocalIndex();
-    const shard = await loadLocalShard("2025-04");
+    const index = await loadLocalIndex("source-1");
+    const shard = await loadLocalShard("source-1", "2025-04");
 
     expect(result).toMatchObject({ scanned: 1, indexed: 1 });
     expect(index.months.map((month) => month.month)).toEqual(["2025-04"]);
@@ -59,15 +59,15 @@ describe("runLocalScan", () => {
     await addPhoto(root);
     await scan(root, "source-1");
 
-    const shard = await loadLocalShard("2025-04");
+    const shard = await loadLocalShard("source-1", "2025-04");
     const photo = Object.values(shard.photos)[0];
     photo.caption = "Existing caption";
     photo.analyzedAt = "2025-04-15T00:00:00.000Z";
-    await saveLocalShard(shard);
+    await saveLocalShard("source-1", shard);
 
     await scan(root, "source-1");
 
-    const rescanned = Object.values((await loadLocalShard("2025-04")).photos)[0];
+    const rescanned = Object.values((await loadLocalShard("source-1", "2025-04")).photos)[0];
     expect(rescanned.caption).toBe("Existing caption");
     expect(rescanned.analyzedAt).toBe("2025-04-15T00:00:00.000Z");
   });
@@ -79,18 +79,18 @@ describe("runLocalScan", () => {
     const file = await addPhoto(root, "first");
     await scan(root, "source-1");
 
-    const shard = await loadLocalShard("2025-04");
+    const shard = await loadLocalShard("source-1", "2025-04");
     const photo = Object.values(shard.photos)[0];
     photo.caption = "Stale caption";
     photo.analyzedAt = "2025-04-15T00:00:00.000Z";
-    await saveLocalShard(shard);
+    await saveLocalShard("source-1", shard);
     await writeThumb("large", photo.id, Buffer.from("stale thumbnail"));
     await writeThumb("large", photo.id, Buffer.from("stale resized thumbnail"), 1920);
     await writeFile(file, "other");
 
     await scan(root, "source-1");
 
-    const rescanned = Object.values((await loadLocalShard("2025-04")).photos)[0];
+    const rescanned = Object.values((await loadLocalShard("source-1", "2025-04")).photos)[0];
     expect(rescanned.caption).toBeNull();
     expect(rescanned.analyzedAt).toBeNull();
     expect(await readThumb("large", photo.id)).toBeNull();
@@ -107,7 +107,7 @@ describe("runLocalScan", () => {
 
     await scan(root, "source-1");
 
-    expect(Object.keys((await loadLocalShard("2025-04")).photos)).toHaveLength(1);
+    expect(Object.keys((await loadLocalShard("source-1", "2025-04")).photos)).toHaveLength(1);
   });
 
   it("keeps records under ignored folders while pruning the scanned portion", async () => {
@@ -127,8 +127,8 @@ describe("runLocalScan", () => {
     );
 
     expect(result.result.scanned).toBe(1);
-    expect(Object.keys((await loadLocalShard("2025-04")).photos)).toHaveLength(1);
-    expect(Object.keys((await loadLocalShard("2025-05")).photos)).toHaveLength(1);
+    expect(Object.keys((await loadLocalShard("source-1", "2025-04")).photos)).toHaveLength(1);
+    expect(Object.keys((await loadLocalShard("source-1", "2025-05")).photos)).toHaveLength(1);
   });
 
   it("does not collapse identical photos from different sources into one duplicate group", async () => {
@@ -142,12 +142,12 @@ describe("runLocalScan", () => {
     await scan(firstRoot, "source-a");
     await scan(secondRoot, "source-b");
 
-    const photos = Object.values((await loadLocalShard("2025-04")).photos);
-    expect(photos).toHaveLength(2);
-    expect(photos.map((photo) => photo.source?.kind === "local" && photo.source.sourceId).sort()).toEqual([
-      "source-a",
-      "source-b",
-    ]);
-    expect(photos.every((photo) => photo.duplicateGroupId === null)).toBe(true);
+    const sourceAPhotos = Object.values((await loadLocalShard("source-a", "2025-04")).photos);
+    const sourceBPhotos = Object.values((await loadLocalShard("source-b", "2025-04")).photos);
+    expect(sourceAPhotos).toHaveLength(1);
+    expect(sourceBPhotos).toHaveLength(1);
+    expect(sourceAPhotos[0].source?.kind === "local" && sourceAPhotos[0].source.sourceId).toBe("source-a");
+    expect(sourceBPhotos[0].source?.kind === "local" && sourceBPhotos[0].source.sourceId).toBe("source-b");
+    expect([...sourceAPhotos, ...sourceBPhotos].every((photo) => photo.duplicateGroupId === null)).toBe(true);
   });
 });

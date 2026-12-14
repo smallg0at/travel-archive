@@ -5,6 +5,7 @@ import { apiFetch, isLocalMachine } from "./backend";
 import { loc } from "./contentLang";
 import { noteContentUnavailable, noteImageFailure, noteImageSuccess } from "./contentStatus";
 import { ui } from "./i18n";
+import { currentArchiveSourceKey, localSourceLabel } from "./archiveSource";
 
 /** Builds an element from an HTML string. Used everywhere in place of a template engine. */
 export function el<T extends HTMLElement>(html: string): T {
@@ -300,13 +301,29 @@ export function coverFirst(photos: PhotoRecord[]): PhotoRecord[] {
     .map(({ p }) => p);
 }
 
+/** Tags a card only in the composite view, where source is otherwise easy to lose. */
+export function appendPhotoSourceBadge(host: HTMLElement, photo: PhotoRecord): void {
+  if (currentArchiveSourceKey() !== "all") return;
+  const badge = document.createElement("span");
+  badge.className = "photo-source-badge";
+  badge.textContent =
+    photo.source?.kind === "local"
+      ? localSourceLabel(photo.source.sourceId) ?? photo.source.sourceId
+      : ui.settings.oneDrive;
+  host.appendChild(badge);
+}
+
+export function sourceKeyForPhoto(photo: PhotoRecord): string {
+  return photo.source?.kind === "local" ? `local:${photo.source.sourceId}` : "onedrive";
+}
+
 export function lazyImg(photo: PhotoRecord, size: "medium" | "large" = "medium", className = ""): HTMLImageElement {
   const img = document.createElement("img");
   img.src = BLANK_PIXEL;
   // Empty alt until the AI pass writes a real caption. A filename is not a
   // description — it tells a screen reader nothing useful, and it's what
   // sprawled across every cell whenever an image failed to load.
-  img.alt = loc(photo.caption) ?? "";
+  img.alt = loc(photo.caption, sourceKeyForPhoto(photo)) ?? "";
   img.loading = "lazy";
   img.dataset.photoId = photo.id;
   // A video's poster is a still, so the grids cannot tell it from a photo

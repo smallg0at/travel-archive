@@ -2,7 +2,6 @@ import type { JobRecord } from "@travel-archive/shared";
 import { el } from "./photoUi";
 import { localServerSource, setThumbnailSource } from "./photoSource";
 import {
-  canWrite,
   cancelJob,
   checkHealth,
   forgetJob,
@@ -11,19 +10,28 @@ import {
   getConfig,
   listBatches,
   planAnalyze,
+  planLocalAnalyze,
   planOrganize,
+  planLocalOrganize,
+  planLocalTrip,
+  planLocalTranslate,
   planTranslate,
   rememberJob,
   rememberedJob,
   screensStatus,
   startAnalyze,
+  startLocalAnalyze,
   startCollect,
   startOrganize,
+  startLocalOrganize,
   startScreens,
   startTranslate,
+  startLocalTranslate,
   startTrip,
+  startLocalTrip,
   watchJob,
 } from "./backend";
+import { activeLocalSourceId, canGenerateForCurrentArchive, currentArchiveSourceKey } from "./archiveSource";
 import { SUMMARY_MIN_PHOTOS } from "@travel-archive/shared";
 import { fmtDateTime, num, ui } from "./i18n";
 import { claimRefresh, jobLabel } from "./activity";
@@ -127,6 +135,8 @@ async function readDocuments(files: FileList | null): Promise<{ name: string; te
 
 export function renderJobPanel(refresh: Refresh): HTMLElement {
   onFinished = refresh;
+  const sourceId = activeLocalSourceId();
+  const localMode = sourceId !== null;
 
   const panel = el<HTMLElement>(`
     <section class="job-panel">
@@ -147,6 +157,12 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
           <input type="checkbox" name="allowMissing" />
           <span>${ui.generate.tripAllowMissing}</span>
         </label>
+        <button type="button" class="job-trip-estimate" hidden>${ui.generate.localTripEstimate}</button>
+        <p class="job-note job-trip-plan" hidden></p>
+        <label class="job-check local-ai-confirm" hidden>
+          <input type="checkbox" name="externalAiConfirm" />
+          <span>${ui.generate.localAiConfirm}</span>
+        </label>
         <button type="submit">${ui.generate.writeNarrative}</button>
         <!-- Below the controls, at the owner's request: the form is the tool,
              the suggestions a list to work through under it. -->
@@ -156,9 +172,13 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
       <form class="job-form" data-mode="analyze" hidden>
         <div class="job-row"></div>
         <p class="job-note">${ui.generate.analyzeNoteHtml}</p>
-        <label class="job-check">
+        <label class="job-check job-batch-option">
           <input type="checkbox" name="batch" />
           <span>${ui.generate.batchLabel}</span>
+        </label>
+        <label class="job-check local-ai-confirm" hidden>
+          <input type="checkbox" name="externalAiConfirm" />
+          <span>${ui.generate.localAiConfirm}</span>
         </label>
         <div class="job-buttons">
           <button type="button" class="job-estimate">${ui.generate.estimateCost}</button>
@@ -169,6 +189,10 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
 
       <form class="job-form" data-mode="organize" hidden>
         <p class="job-note">${ui.generate.organizeNoteHtml}</p>
+        <label class="job-check local-ai-confirm" hidden>
+          <input type="checkbox" name="externalAiConfirm" />
+          <span>${ui.generate.localAiConfirm}</span>
+        </label>
         <div class="job-row job-scope">
           <label class="job-field">
             <span>${ui.generate.months}</span>
@@ -187,6 +211,10 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
 
       <form class="job-form" data-mode="translate" hidden>
         <p class="job-note">${ui.generate.translateNote}</p>
+        <label class="job-check local-ai-confirm" hidden>
+          <input type="checkbox" name="externalAiConfirm" />
+          <span>${ui.generate.localAiConfirm}</span>
+        </label>
         <div class="job-row job-scope">
           <label class="job-field">
             <span>${ui.generate.whatToTranslate}</span>
@@ -233,6 +261,21 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
     </section>
   `);
 
+  panel.querySelectorAll<HTMLElement>(".local-ai-confirm").forEach((node) => (node.hidden = !localMode));
+  panel.querySelectorAll<HTMLInputElement>('input[name="externalAiConfirm"]').forEach((input) => {
+    input.addEventListener("change", () => {
+      if (input.checked) input.closest("form")?.querySelector<HTMLElement>(".job-local-ai-needed")?.setAttribute("hidden", "");
+    });
+  });
+  const batchOption = panel.querySelector<HTMLElement>(".job-batch-option");
+  if (batchOption) batchOption.hidden = localMode;
+  const screensTab = panel.querySelector<HTMLButtonElement>('.job-tabs button[data-mode="screens"]');
+  if (screensTab) screensTab.hidden = localMode;
+  const estimateTrip = panel.querySelector<HTMLButtonElement>(".job-trip-estimate");
+  if (estimateTrip) estimateTrip.hidden = !localMode;
+  const suggestions = panel.querySelector<HTMLElement>(".trip-suggestions");
+  if (suggestions) suggestions.hidden = localMode;
+
   for (const form of panel.querySelectorAll<HTMLFormElement>(".job-form")) {
     // Day summaries picks a month from a list, not a date range, so it has no
     // date row to fill — and its scope row is not one.
@@ -266,32 +309,77 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
       fail(panel, (err as Error).message);
     }
   };
+  const requireExternalConsent = (form: HTMLFormElement): boolean => {
+    if (!localMode) return true;
+    const accepted = form.querySelector<HTMLInputElement>('input[name="externalAiConfirm"]')?.checked === true;
+    let warning = form.querySelector<HTMLElement>(".job-local-ai-needed");
+    if (!warning) {
+      warning = document.createElement("p");
+      warning.className = "job-note job-local-ai-needed";
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit) form.insertBefore(warning, submit);
+      else form.appendChild(warning);
+    }
+    warning.hidden = accepted;
+    warning.textContent = accepted ? "" : ui.generate.localAiNeeded;
+    return accepted;
+  };
 
   const tripForm = panel.querySelector<HTMLFormElement>('.job-form[data-mode="trip"]')!;
-  mountTripSuggestions(tripForm.querySelector<HTMLElement>(".trip-suggestions")!, {
-    fill: (from, to, name) => {
-      tripForm.querySelector<HTMLInputElement>('input[name="from"]')!.value = from;
-      tripForm.querySelector<HTMLInputElement>('input[name="to"]')!.value = to;
-      tripForm.querySelector<HTMLInputElement>('input[name="name"]')!.value = name;
-      tripForm.querySelector(".job-note")!.scrollIntoView({ block: "start" });
-    },
-    refresh: () => onFinished(),
-  });
+  if (!localMode) {
+    mountTripSuggestions(tripForm.querySelector<HTMLElement>(".trip-suggestions")!, {
+      fill: (from, to, name) => {
+        tripForm.querySelector<HTMLInputElement>('input[name="from"]')!.value = from;
+        tripForm.querySelector<HTMLInputElement>('input[name="to"]')!.value = to;
+        tripForm.querySelector<HTMLInputElement>('input[name="name"]')!.value = name;
+        tripForm.querySelector(".job-note")!.scrollIntoView({ block: "start" });
+      },
+      refresh: () => onFinished(),
+    });
+  }
   tripForm.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (!requireExternalConsent(tripForm)) return;
     const data = new FormData(tripForm);
     const files = tripForm.querySelector<HTMLInputElement>('input[name="documents"]')!.files;
-    void start(async () =>
-      startTrip({
+    void start(async () => {
+      const request = {
         startDate: String(data.get("from")),
         endDate: String(data.get("to")),
         name: String(data.get("name") ?? "").trim() || undefined,
         notes: String(data.get("notes") ?? "").trim() || undefined,
         documents: await readDocuments(files),
         allowMissingSummaries: data.get("allowMissing") === "on",
-      }),
-    );
+      };
+      return sourceId
+        ? startLocalTrip(sourceId, { ...request, confirmExternalAi: true })
+        : startTrip(request);
+    });
   });
+  if (sourceId) {
+    const estimate = tripForm.querySelector<HTMLButtonElement>(".job-trip-estimate")!;
+    const plan = tripForm.querySelector<HTMLParagraphElement>(".job-trip-plan")!;
+    estimate.addEventListener("click", async () => {
+      const startDate = tripForm.querySelector<HTMLInputElement>('input[name="from"]')!.value;
+      const endDate = tripForm.querySelector<HTMLInputElement>('input[name="to"]')!.value;
+      plan.hidden = false;
+      if (!startDate || !endDate) {
+        plan.textContent = ui.generate.tripRangeNeeded;
+        return;
+      }
+      plan.textContent = ui.common.checking;
+      try {
+        const result = await planLocalTrip(sourceId, {
+          startDate,
+          endDate,
+          allowMissingSummaries: tripForm.querySelector<HTMLInputElement>('input[name="allowMissing"]')!.checked,
+        });
+        plan.textContent = ui.generate.localTripPlan(result.days, result.missingSummaries, result.modelCalls);
+      } catch (err) {
+        plan.textContent = ui.generate.couldNotEstimate((err as Error).message);
+      }
+    });
+  }
 
   const analyzeForm = panel.querySelector<HTMLFormElement>('.job-form[data-mode="analyze"]')!;
 
@@ -312,9 +400,13 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
 
   analyzeForm.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (!requireExternalConsent(analyzeForm)) return;
     const data = new FormData(analyzeForm);
+    const body = { from: bound(data.get("from")), to: bound(data.get("to")) };
     void start(() =>
-      startAnalyze({ from: bound(data.get("from")), to: bound(data.get("to")), batch: data.get("batch") === "on" }),
+      sourceId
+        ? startLocalAnalyze(sourceId, { ...body, confirmExternalAi: true })
+        : startAnalyze({ ...body, batch: data.get("batch") === "on" }),
     );
   });
 
@@ -322,6 +414,10 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
   // are doing is asked of the server, not remembered here.
   const batchBox = analyzeForm.querySelector<HTMLDivElement>(".job-batches")!;
   const renderBatches = async () => {
+    if (localMode) {
+      batchBox.hidden = true;
+      return;
+    }
     const batches = await listBatches();
     if (!batches || batches.length === 0) {
       batchBox.hidden = true;
@@ -354,7 +450,8 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
     const data = new FormData(analyzeForm);
     const note = analyzeForm.querySelector(".job-note")!;
     try {
-      const plan = await planAnalyze({ from: bound(data.get("from")), to: bound(data.get("to")) });
+      const body = { from: bound(data.get("from")), to: bound(data.get("to")) };
+      const plan = sourceId ? await planLocalAnalyze(sourceId, body) : await planAnalyze(body);
       const batch = data.get("batch") === "on";
       note.textContent =
         plan.total === 0
@@ -393,7 +490,12 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
    * default, and the run takes exactly what is ticked.
    */
   const runSelected = (dates: string[]) => {
-    void start(() => startOrganize({ days: dates, force: true }));
+    if (!requireExternalConsent(organizeForm)) return;
+    void start(() =>
+      sourceId
+        ? startLocalOrganize(sourceId, { days: dates, force: true, confirmExternalAi: true })
+        : startOrganize({ days: dates, force: true }),
+    );
   };
 
   organizeForm.querySelector<HTMLButtonElement>(".job-preview")!.addEventListener("click", async () => {
@@ -401,7 +503,10 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
     planBox.hidden = false;
     planBox.textContent = ui.common.checking;
     try {
-      const plan = await planOrganize({ ...(scope.value ? { only: scope.value } : {}), force });
+      const request = { ...(scope.value ? { only: scope.value } : {}), force };
+      const plan = sourceId
+        ? await planLocalOrganize(sourceId, request)
+        : await planOrganize(request);
       planBox.replaceChildren();
 
       const lead = el<HTMLParagraphElement>(`<p class="job-plan-lead"></p>`);
@@ -485,7 +590,10 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
     translatePlanBox.hidden = false;
     translatePlanBox.textContent = ui.common.checking;
     try {
-      const plan = await planTranslate(translateBody());
+      const request = translateBody();
+      const plan = sourceId
+        ? await planLocalTranslate(sourceId, request)
+        : await planTranslate(request);
       translatePlanBox.textContent =
         plan.missing === 0
           ? ui.generate.nothingToTranslate(plan.strings)
@@ -503,7 +611,13 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
 
   translateForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    void start(() => startTranslate(translateBody()));
+    if (!requireExternalConsent(translateForm)) return;
+    const request = translateBody();
+    void start(() =>
+      sourceId
+        ? startLocalTranslate(sourceId, { ...request, confirmExternalAi: true })
+        : startTranslate(request),
+    );
   });
 
   /**
@@ -568,16 +682,16 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
     screensSubmit.disabled = blocked;
   };
 
-  panel.querySelector<HTMLButtonElement>('.job-tabs button[data-mode="screens"]')!.addEventListener("click", () => void paintScreens());
-
-  screensForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    // Starting a pass never touches the passphrase or the service: both are
-    // settings, and changing them is a different act from running a pass.
-    void start(() => startScreens());
-  });
-
-  void paintScreens();
+  if (!localMode) {
+    panel.querySelector<HTMLButtonElement>('.job-tabs button[data-mode="screens"]')!.addEventListener("click", () => void paintScreens());
+    screensForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      // Starting a pass never touches the passphrase or the service: both are
+      // settings, and changing them is a different act from running a pass.
+      void start(() => startScreens());
+    });
+    void paintScreens();
+  }
 
 
   return panel;
@@ -597,12 +711,18 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
  * rebuild, so the element is created once and moved into the page instead.
  */
 let panel: HTMLElement | null = null;
+let panelSourceKey: string | null = null;
 let refreshFn: Refresh = () => {};
 
 let markReady: (ok: boolean) => void = () => {};
-const ready = new Promise<boolean>((resolve) => {
-  markReady = resolve;
-});
+let ready: Promise<boolean>;
+let initializedGeneration = false;
+function resetReady(): void {
+  ready = new Promise<boolean>((resolve) => {
+    markReady = resolve;
+  });
+}
+resetReady();
 
 /**
  * Settles once `initGeneration` has decided: true when the panel exists. A
@@ -626,6 +746,8 @@ export function showGenerate(): boolean {
  * `showGenerate`.
  */
 export async function initGeneration(refresh: Refresh): Promise<void> {
+  if (initializedGeneration) resetReady();
+  initializedGeneration = true;
   refreshFn = refresh;
   // Settled on every exit, including a failed health check or a throw, so a
   // page waiting on `whenGenerationReady` is never left on "Loading archive…".
@@ -646,7 +768,15 @@ export async function initGeneration(refresh: Refresh): Promise<void> {
     // missing panel as "no Generate page", which is the truth for them. The
     // image source above is set regardless: reading *is* served by that
     // server, that is the whole of remote reading.
-    panel = canWrite() ? renderJobPanel(refresh) : null;
+    const sourceKey = currentArchiveSourceKey();
+    if (panelSourceKey !== sourceKey) {
+      stopWatching?.();
+      stopWatching = null;
+      panel = canGenerateForCurrentArchive() ? renderJobPanel(refresh) : null;
+      panelSourceKey = sourceKey;
+    } else if (!canGenerateForCurrentArchive()) {
+      panel = null;
+    }
 
     const running = health.running ?? (await (async () => {
       const id = rememberedJob();

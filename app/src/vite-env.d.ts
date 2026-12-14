@@ -23,6 +23,8 @@ interface ElectronAPI {
   printToPDF?(name?: string): Promise<{ ok: boolean; path?: string; error?: string }>;
   setTheme?(theme: "light" | "dark" | "system"): void;
   getSystemAccent?(): Promise<string | null>;
+  /** Shell-only: choose a local directory without reading its contents. */
+  selectDirectory?(): Promise<string | null>;
   onSystemAccentChanged?(cb: (color: string) => void): void;
   /** Shell-only: start the job server when it is not answering (desktop shell). */
   startPipeline?(): Promise<{ ok: boolean; error?: string }>;

@@ -1,6 +1,6 @@
 import type { ArchiveIndexFile, PhotoRecord, SearchIndexFile } from "@travel-archive/shared";
 import { ServerUnavailableError, dayMeta, loadIndex, loadMonth, loadSearchIndex, needsSignIn } from "./archiveData";
-import { localizedDayText, loc } from "./contentLang";
+import { localizedDayText, loc, sourceKeyForTripId } from "./contentLang";
 import { el, hydrateAll, lazyImg } from "./photoUi";
 import { ensureScreenCaptions, onScreenCaptions, screenSearchRows } from "./screenCaptions";
 import { ui } from "./i18n";
@@ -90,7 +90,7 @@ function search(
   for (const day of archive.sections.flatMap((section) => section.days)) {
     if (matches(localizedDayText(day), terms)) hit(day.date).summaryMatched = true;
   }
-  const trips = index.trips.filter(([, name]) => matches(loc(name).toLowerCase(), terms));
+  const trips = index.trips.filter(([id, name]) => matches(loc(name, sourceKeyForTripId(id)).toLowerCase(), terms));
 
   // Newest first, like every other list in the app.
   const days = [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date));

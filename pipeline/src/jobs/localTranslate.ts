@@ -31,6 +31,10 @@ interface LocalTranslationWork {
   missing: Source[];
 }
 
+export interface LocalTranslateOptions extends TranslateOptions {
+  sourceId: string;
+}
+
 function missingOf(sources: Map<string, Source>, file: TranslationFile): Source[] {
   return [...sources.values()].filter((source) => !file.entries[source.key]);
 }
@@ -44,9 +48,9 @@ function localCaptionMonths(index: ArchiveIndexFile, only: string | null): strin
 }
 
 /** Free preview over local text only. It never authenticates or calls a provider. */
-export async function planLocalTranslate(opts: TranslateOptions): Promise<TranslatePlan> {
-  const index = await loadLocalIndex();
-  const indexFile = await loadLocalTranslations(opts.lang, "index");
+export async function planLocalTranslate(opts: LocalTranslateOptions): Promise<TranslatePlan> {
+  const index = await loadLocalIndex(opts.sourceId);
+  const indexFile = await loadLocalTranslations(opts.sourceId, opts.lang, "index");
   const parts: TranslatePlan["parts"] = [];
   let batches = 0;
   const tally = (part: string, sources: Map<string, Source>, file: TranslationFile) => {
@@ -58,10 +62,10 @@ export async function planLocalTranslate(opts: TranslateOptions): Promise<Transl
   if (opts.scope !== "captions") tally("index", dayTextSources(index, opts.only), indexFile);
   if (opts.scope !== "day") {
     for (const month of localCaptionMonths(index, opts.only)) {
-      const shard = await loadLocalShard(month);
+      const shard = await loadLocalShard(opts.sourceId, month);
       const sources = captionSources(shard);
       if (sources.size === 0) continue;
-      tally(month, sources, await loadLocalTranslations(opts.lang, month));
+      tally(month, sources, await loadLocalTranslations(opts.sourceId, opts.lang, month));
     }
   }
 
@@ -88,15 +92,15 @@ export interface LocalTranslateDependencies {
  * read from or written to the OneDrive archive.
  */
 export async function runLocalTranslate(
-  opts: TranslateOptions,
+  opts: LocalTranslateOptions,
   onProgress: ProgressFn,
   signal?: AbortSignal,
   deps: LocalTranslateDependencies = {},
 ): Promise<TranslateResult> {
   const result: TranslateResult = { translated: 0, failed: 0, dropped: 0, batches: 0, inputTokens: 0, outputTokens: 0 };
   onProgress({ phase: "planning", message: "Reading local archive text..." });
-  const index = await loadLocalIndex();
-  const indexFile = await loadLocalTranslations(opts.lang, "index");
+  const index = await loadLocalIndex(opts.sourceId);
+  const indexFile = await loadLocalTranslations(opts.sourceId, opts.lang, "index");
   indexFile.parts ??= [];
   indexFile.owner ??= {};
   indexFile.tripOwner ??= {};
@@ -122,10 +126,10 @@ export async function runLocalTranslate(
       PREPARE_CONCURRENCY,
       async ({ month, i }) => {
         if (signal?.aborted) return;
-        const shard = await loadLocalShard(month);
+        const shard = await loadLocalShard(opts.sourceId, month);
         const sources = captionSources(shard);
         if (sources.size > 0) {
-          const file = await loadLocalTranslations(opts.lang, month);
+          const file = await loadLocalTranslations(opts.sourceId, opts.lang, month);
           const missing = missingOf(sources, file);
           if (missing.length) prepared[i] = { part: month, file, missing };
         }
@@ -161,7 +165,7 @@ export async function runLocalTranslate(
     let sinceSave = 0;
     const checkpoint = () => {
       saving = saving
-        .then(() => saveLocalTranslations(opts.lang, item.part, item.file))
+        .then(() => saveLocalTranslations(opts.sourceId, opts.lang, item.part, item.file))
         .catch((error) => onProgress({ message: `Local checkpoint for ${item.part} failed: ${(error as Error).message}` }));
     };
 
@@ -201,16 +205,16 @@ export async function runLocalTranslate(
 
     await saving;
     if (item.part !== "index") {
-      await saveLocalTranslations(opts.lang, item.part, item.file);
+      await saveLocalTranslations(opts.sourceId, opts.lang, item.part, item.file);
       if (!indexFile.parts.includes(item.part)) indexFile.parts.push(item.part);
     }
   }
 
-  const actualParts = await localTranslationParts(opts.lang);
+  const actualParts = await localTranslationParts(opts.sourceId, opts.lang);
   const partsChanged = JSON.stringify(actualParts) !== JSON.stringify([...indexFile.parts].sort());
   indexFile.parts = actualParts;
   if (work.length > 0 || result.dropped > 0 || partsChanged) {
-    await saveLocalTranslations(opts.lang, "index", indexFile);
+    await saveLocalTranslations(opts.sourceId, opts.lang, "index", indexFile);
   }
 
   onProgress({

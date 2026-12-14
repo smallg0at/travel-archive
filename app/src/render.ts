@@ -1,11 +1,12 @@
 import type { DayRecord, DaySegment, Highlight, PhotoRecord } from "@travel-archive/shared";
-import { el, lazyImg, transcript, transcriptOriginal } from "./photoUi";
+import { appendPhotoSourceBadge, el, lazyImg, transcript, transcriptOriginal } from "./photoUi";
 import { openCard, openPhoto } from "./viewer";
 import { anchorFor } from "./tripMap";
 import { addStopControls, isRetimable } from "./dayEdit";
 import { selectionClick } from "./retime";
 import { loc } from "./contentLang";
 import { ui } from "./i18n";
+import { currentArchiveSourceKey } from "./archiveSource";
 
 /**
  * A day, laid out as a page rather than listed.
@@ -35,7 +36,7 @@ function timeRange(segment: DaySegment): string {
  * The transcribed text of any placard bound to it renders inside the card,
  * behind a toggle — it is often long, and it is evidence rather than prose.
  */
-function renderCard(highlight: Highlight, byId: Record<string, PhotoRecord>): HTMLElement | null {
+function renderCard(highlight: Highlight, byId: Record<string, PhotoRecord>, sourceKey: string): HTMLElement | null {
   const photos = highlight.photoIds.map((id) => byId[id]).filter(Boolean);
   if (photos.length === 0) return null;
 
@@ -69,9 +70,9 @@ function renderCard(highlight: Highlight, byId: Record<string, PhotoRecord>): HT
   }
 
   // textContent throughout: titles, descriptions and OCR are all model output.
-  card.querySelector(".card-title")!.textContent = loc(highlight.title);
+  card.querySelector(".card-title")!.textContent = loc(highlight.title, sourceKey);
   const desc = card.querySelector(".card-desc") as HTMLElement;
-  if (highlight.description) desc.textContent = loc(highlight.description);
+  if (highlight.description) desc.textContent = loc(highlight.description, sourceKey);
   else desc.remove();
 
   // The English rendering sits in the open; the verbatim transcript stays behind
@@ -80,7 +81,7 @@ function renderCard(highlight: Highlight, byId: Record<string, PhotoRecord>): HT
   if (highlight.documentTranslation) {
     const translated = document.createElement("p");
     translated.className = "card-placard";
-    translated.textContent = loc(highlight.documentTranslation);
+    translated.textContent = loc(highlight.documentTranslation, sourceKey);
     card.querySelector(".card-body")!.appendChild(translated);
   }
 
@@ -117,6 +118,7 @@ function renderGrid(photos: PhotoRecord[]): HTMLElement {
     imgs.push(img);
     const cell = el<HTMLDivElement>(`<div class="grid-cell"></div>`);
     cell.appendChild(img);
+    appendPhotoSourceBadge(cell, photo);
     grid.appendChild(cell);
   }
   return grid;
@@ -127,7 +129,7 @@ function renderGrid(photos: PhotoRecord[]): HTMLElement {
  * the day — a third of this archive's travel days are shot from trains — but
  * they are not a place, so they do not get a heading of their own.
  */
-function renderTransit(segment: DaySegment, byId: Record<string, PhotoRecord>, open = false): HTMLElement {
+function renderTransit(segment: DaySegment, byId: Record<string, PhotoRecord>, sourceKey: string, open = false): HTMLElement {
   const photos = segment.photoIds.map((id) => byId[id]).filter(Boolean);
   const wrap = el<HTMLElement>(`
     <section class="transit">
@@ -136,7 +138,7 @@ function renderTransit(segment: DaySegment, byId: Record<string, PhotoRecord>, o
       </details>
     </section>
   `);
-  wrap.querySelector(".transit-title")!.textContent = loc(segment.title);
+  wrap.querySelector(".transit-title")!.textContent = loc(segment.title, sourceKey);
   wrap.querySelector(".transit-meta")!.textContent = `${timeRange(segment)} · ${ui.common.photos(photos.length)}`;
   wrap.querySelector("details")!.appendChild(renderGrid(photos));
   // Open when the transit *is* the day — a day with no place stop would
@@ -152,7 +154,13 @@ function renderTransit(segment: DaySegment, byId: Record<string, PhotoRecord>, o
   return wrap;
 }
 
-function renderPlace(segment: DaySegment, byId: Record<string, PhotoRecord>, date: string): HTMLElement {
+function renderPlace(
+  segment: DaySegment,
+  byId: Record<string, PhotoRecord>,
+  date: string,
+  sourceId: string | null,
+  sourceKey: string,
+): HTMLElement {
   const section = el<HTMLElement>(`
     <section class="stop">
       <div class="stop-head">
@@ -161,17 +169,17 @@ function renderPlace(segment: DaySegment, byId: Record<string, PhotoRecord>, dat
       </div>
     </section>
   `);
-  section.querySelector(".stop-title")!.textContent = loc(segment.title);
+  section.querySelector(".stop-title")!.textContent = loc(segment.title, sourceKey);
   // Anchored so a city on the trip map can scroll straight to it.
   section.id = anchorFor(date, segment.id);
-  addStopControls(section.querySelector(".stop-head") as HTMLElement, section, date, segment);
+  addStopControls(section.querySelector(".stop-head") as HTMLElement, section, date, segment, sourceId ?? undefined);
 
   const all = segment.photoIds.map((id) => byId[id]).filter(Boolean);
   section.querySelector(".stop-meta")!.textContent = `${timeRange(segment)} · ${ui.common.photos(all.length)}`;
 
   if (segment.summary) {
     const summary = el<HTMLParagraphElement>(`<p class="stop-summary"></p>`);
-    summary.textContent = loc(segment.summary);
+    summary.textContent = loc(segment.summary, sourceKey);
     section.appendChild(summary);
   }
 
@@ -181,7 +189,7 @@ function renderPlace(segment: DaySegment, byId: Record<string, PhotoRecord>, dat
 
   const cards = el<HTMLDivElement>(`<div class="cards"></div>`);
   for (const highlight of segment.highlights) {
-    const card = renderCard(highlight, byId);
+    const card = renderCard(highlight, byId, sourceKey);
     if (!card) continue;
     for (const id of highlight.photoIds) claimed.add(id);
     for (const id of highlight.documentPhotoIds) claimed.add(id);
@@ -206,8 +214,13 @@ function renderPlace(segment: DaySegment, byId: Record<string, PhotoRecord>, dat
 }
 
 /** The body of a day that has been summarized — everything below its heading. */
-export function renderDayBody(day: DayRecord, photos: Record<string, PhotoRecord>): DocumentFragment {
+export function renderDayBody(
+  day: DayRecord,
+  photos: Record<string, PhotoRecord>,
+  sourceKey = currentArchiveSourceKey(),
+): DocumentFragment {
   const frag = document.createDocumentFragment();
+  const sourceId = sourceKey.startsWith("local:") ? sourceKey.slice("local:".length) : null;
 
   // A day whose only segment is transit has no place stop to carry the page, so
   // its strip opens: otherwise the whole day is a summary and one collapsed
@@ -216,7 +229,9 @@ export function renderDayBody(day: DayRecord, photos: Record<string, PhotoRecord
 
   for (const segment of day.segments) {
     frag.appendChild(
-      segment.kind === "transit" ? renderTransit(segment, photos, transitIsTheDay) : renderPlace(segment, photos, day.date),
+      segment.kind === "transit"
+        ? renderTransit(segment, photos, sourceKey, transitIsTheDay)
+        : renderPlace(segment, photos, day.date, sourceId, sourceKey),
     );
   }
   return frag;

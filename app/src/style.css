@@ -267,6 +267,29 @@ html.desktop-shell .sidebar-header {
   pointer-events: none;
 }
 
+/* Source selection sits below the WinUI title bar and above the pinned Home row. */
+#archive-source-picker {
+  display: grid;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+#archive-source-picker[hidden] { display: none; }
+html.desktop-shell #archive-source-picker {
+  background: transparent;
+  border-bottom-color: color-mix(in srgb, var(--border) 35%, transparent);
+}
+.archive-source-picker-label {
+  padding: 0 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.archive-source-select {
+  width: 100%;
+  min-width: 0;
+}
+
 /* Main column top header (visible when sidebar is collapsed or narrow) */
 .main-header {
   display: none;
@@ -1339,6 +1362,24 @@ img.thumb-failed:hover {
 .grid-cell {
   position: relative;
 }
+.photo-source-badge {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  z-index: 1;
+  max-width: calc(100% - 8px);
+  overflow: hidden;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  color: var(--text);
+  font-size: 10px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .stop-grid img {
   width: 100%;
   aspect-ratio: 1;
@@ -1748,6 +1789,7 @@ body.m #toasts {
   border-radius: 5px;
   cursor: pointer;
 }
+.job-tabs button[hidden] { display: none; }
 .job-tabs button.active {
   color: var(--text);
   background: var(--bg-muted);
@@ -1786,6 +1828,7 @@ body.m #toasts {
 }
 
 .job-check { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+.job-check[hidden] { display: none; }
 .job-check input { margin: 0; }
 
 .job-hint { font-size: 11px; opacity: 0.8; }
@@ -1882,6 +1925,19 @@ body.setup-active #signin-banner {
   border-radius: 10px;
 }
 .setup-card h2 { font-size: 14px; margin: 4px 0 0; color: var(--text-secondary); font-weight: 600; }
+.setup-local-source {
+  display: grid;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.setup-local-source h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.setup-local-source .set-scan-field { padding-top: 4px; }
+.setup-local-source .set-actions { padding-top: 4px; }
 .setup-foot { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 /* Page 3's provider row: select and key side by side, the key taking what
    is left — the unstyled pair used to clip its placeholder at the edge. */
@@ -2292,6 +2348,7 @@ html.desktop-shell .lightbox-header {
   filter: drop-shadow(0 12px 32px rgba(0, 0, 0, 0.5));
 }
 
+#lightbox-zoom[hidden] { display: none; }
 #lightbox-zoom {
   position: absolute;
   right: 12px;
@@ -2387,6 +2444,23 @@ html.desktop-shell .lightbox-header {
   white-space: nowrap;
 }
 .spinner[hidden] { display: none; }
+.lightbox-status {
+  position: absolute;
+  left: 50%;
+  bottom: 56px;
+  transform: translateX(-50%);
+  max-width: min(460px, calc(100% - 40px));
+  padding: 7px 14px;
+  border-radius: var(--radius-m);
+  background: rgba(24, 24, 24, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.lightbox-status[hidden] { display: none; }
 .spinner span {
   width: 11px;
   height: 11px;
@@ -2877,6 +2951,35 @@ html.desktop-shell #nav-tools {
   gap: 8px;
   padding: 10px 0 2px;
 }
+.set-source-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+.set-source-card {
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg);
+}
+.set-source-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.set-source-actions { padding-top: 6px; }
+.set-source-confirm {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--bg-muted);
+}
+.set-source-confirm .set-actions { padding-bottom: 0; }
+.set-source-path,
+.set-source-name { width: 100%; max-width: 460px; }
+.set-source-path { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
 /* The address a phone types is the point of the remote section, so it gets the
    box and the monospace line rather than a row among rows. */
 .set-reach {
@@ -4604,6 +4707,34 @@ body.map-expanded::after {
   background: var(--accent);
   vertical-align: 1px;
 }
+.day-source-groups {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.day-source-group {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--bg-muted);
+}
+.day-source-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-bottom: 4px;
+}
+.day-source-label { font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+.day-source-place { font-size: 11px; color: var(--text-secondary); }
+.day-source-group .day-summary {
+  padding: 8px 10px;
+  margin: 4px 0 0;
+  background: var(--bg);
+}
+.day-source-body { margin-top: 10px; }
+.day-source-body > .day-source-label { margin-bottom: 4px; }
 
 /* A day that went somewhere and came home the same night: headed like a small
    trip — where it went, then the day beneath it — rather than by its date. The

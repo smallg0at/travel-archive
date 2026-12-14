@@ -1,6 +1,7 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, parse, relative, resolve, sep } from "node:path";
 import {
   isSourceId,
+  removeSource,
   readRegistry,
   registerSource,
   resolveSource,
@@ -45,20 +46,26 @@ export const localSourceRoutes = (ctx: RouteContext): Route[] => {
       "POST",
       async (req, res) => {
         if (localOnly(req, res)) return;
-        const body = await readJsonBody<Partial<RegistrationInput>>(req);
+        const body = await readJsonBody<Partial<RegistrationInput> & { directoryPath?: unknown }>(req);
         if (
-          typeof body.volumeRoot !== "string" ||
-          !isAbsolute(body.volumeRoot) ||
-          typeof body.relativeDir !== "string" ||
           typeof body.label !== "string" ||
           (body.ignore !== undefined && (!Array.isArray(body.ignore) || !body.ignore.every((item) => typeof item === "string")))
-        ) {
-          return json(res, 400, { error: "volumeRoot, relativeDir and label are required" });
+        ) return json(res, 400, { error: "label is required and ignore must be a string array" });
+        let volumeRoot = body.volumeRoot;
+        let relativeDir = body.relativeDir;
+        if (typeof body.directoryPath === "string") {
+          if (!isAbsolute(body.directoryPath)) return json(res, 400, { error: "directoryPath must be absolute" });
+          const absolutePath = resolve(body.directoryPath);
+          volumeRoot = parse(absolutePath).root;
+          relativeDir = relative(volumeRoot, absolutePath).split(sep).join("/");
+        }
+        if (typeof volumeRoot !== "string" || !isAbsolute(volumeRoot) || typeof relativeDir !== "string") {
+          return json(res, 400, { error: "directoryPath or volumeRoot and relativeDir are required" });
         }
         try {
           const source = await registerSource({
-            volumeRoot: body.volumeRoot,
-            relativeDir: body.relativeDir,
+            volumeRoot,
+            relativeDir,
             label: body.label,
             sourceId: body.sourceId,
             ignore: body.ignore,
@@ -70,6 +77,26 @@ export const localSourceRoutes = (ctx: RouteContext): Route[] => {
           if (sourceError.name !== "LocalSourceError") throw error;
           const status = sourceError.code === "marker-conflict" ? 409 : 400;
           return json(res, status, { error: sourceError.message, code: sourceError.code });
+        }
+      },
+    ],
+    [
+      /^\/sources\/local\/remove$/,
+      "POST",
+      async (req, res) => {
+        if (localOnly(req, res)) return;
+        const body = await readJsonBody<{ sourceId?: unknown }>(req);
+        if (typeof body.sourceId !== "string" || !isSourceId(body.sourceId)) {
+          return json(res, 400, { error: "sourceId is required and must be valid" });
+        }
+        try {
+          await removeSource(body.sourceId);
+          invalidateLocalMediaCache();
+          return json(res, 200, { ok: true, sourceId: body.sourceId });
+        } catch (error) {
+          const sourceError = error as LocalSourceError;
+          if (sourceError.name !== "LocalSourceError") throw error;
+          return json(res, sourceError.code === "unknown-source" ? 404 : 400, { error: sourceError.message, code: sourceError.code });
         }
       },
     ],

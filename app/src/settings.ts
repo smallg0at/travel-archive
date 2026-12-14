@@ -27,6 +27,11 @@ import {
   saveConfig,
   startSync,
   startScan,
+  listLocalSources,
+  registerLocalSource,
+  removeLocalSource,
+  resolveLocalSource,
+  startLocalScan,
   syncStatus,
   testNotification,
   validateGeneration,
@@ -34,6 +39,8 @@ import {
   isLocalMachine,
   type ConflictChoice,
   type ScanMode,
+  type LocalSourceOption,
+  type LocalSourceResolution,
 } from "./backend";
 import { el } from "./photoUi";
 import { icon } from "./icons";
@@ -49,6 +56,8 @@ import qrcode from "qrcode-generator";
 import { checkProvider, keyState, providerChoice, providerName } from "./providerChoice";
 import { button, labelledInput, row, section, setPathValue, setRowValue } from "./settingsUi";
 import { screensSection } from "./screensSettings";
+import { refreshArchiveSourceOptions } from "./sourceSelector";
+import { refreshCurrentArchive } from "./dayEdit";
 
 /**
  * Settings, as a page rather than a popup.
@@ -299,7 +308,11 @@ export async function showSettings(): Promise<void> {
 
   // The cached status costs no Graph call, so the page paints from disk. The
   // checked one is fetched below and swapped in when it lands.
-  const [sync, archive] = await Promise.all([syncStatus({ cached: true }), archiveStatus()]);
+  const [sync, archive, sources] = await Promise.all([
+    syncStatus({ cached: true }),
+    archiveStatus(),
+    listLocalSources(),
+  ]);
   const frag = document.createDocumentFragment();
   frag.appendChild(el(`<div class="month-heading"><h1>${ui.nav.settings}</h1><span></span></div>`));
 
@@ -338,6 +351,11 @@ export async function showSettings(): Promise<void> {
       // every control here anyway.
       build: () =>
         writable ? [scanSection(sync), syncSection(sync), backgroundSection()] : [],
+    },
+    {
+      id: "local-sources",
+      label: ui.settings.localSources,
+      build: () => (writable ? [localSourcesSection(sources ?? [])] : []),
     },
     {
       id: "generate",
@@ -513,6 +531,215 @@ function scanSection(status: SyncStatus): HTMLElement {
   body.appendChild(progress);
 
   updaters.push((next) => setRowValue(lastScan, relative(next.lastScanAt)));
+  return s;
+}
+
+function folderName(path: string): string {
+  return path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+}
+
+function sourceStatusLine(): HTMLDivElement {
+  const line = el<HTMLDivElement>(`<div class="set-sync-state tone-muted"></div>`);
+  line.textContent = ui.settings.localSourceNotChecked;
+  return line;
+}
+
+function showSourceResolution(line: HTMLElement, result: LocalSourceResolution): void {
+  line.className = "set-sync-state";
+  if (result.status === "online") {
+    line.classList.add("tone-ok");
+    line.textContent = ui.settings.localSourceOnline;
+  } else if (result.status === "ambiguous") {
+    line.classList.add("tone-warn");
+    line.textContent = `${ui.settings.localSourceAmbiguous} (${num(result.candidates.length)})`;
+  } else {
+    line.classList.add("tone-warn");
+    line.textContent = `${ui.settings.localSourceOffline}: ${result.detail ?? result.reason}`;
+  }
+}
+
+function localSourceCard(
+  source: LocalSourceOption,
+  afterScan: () => void,
+  refreshSources: () => Promise<void>,
+): HTMLElement {
+  const card = el<HTMLElement>(`<article class="set-source-card"></article>`);
+  const title = el<HTMLHeadingElement>(`<h4 class="set-source-title"></h4>`);
+  title.textContent = source.label;
+  card.appendChild(title);
+
+  const status = sourceStatusLine();
+  card.appendChild(status);
+  card.appendChild(row(ui.settings.localSourceLastScan, relative(source.lastFullScanAt)));
+  const path = row(ui.settings.localSourceLastPath, source.lastMountPath ?? ui.settings.localSourceNotChecked);
+  path.classList.add("is-path");
+  card.appendChild(path);
+
+  const progress = el<HTMLDivElement>(`<div class="set-progress" hidden></div>`);
+  card.appendChild(progress);
+
+  const actions = el<HTMLDivElement>(`<div class="set-actions set-source-actions"></div>`);
+  const check = button(ui.settings.localSourceCheck, () => {
+    check.disabled = true;
+    status.className = "set-sync-state tone-muted";
+    status.textContent = ui.settings.localSourceChecking;
+    void resolveLocalSource(source.sourceId)
+      .then((result) => showSourceResolution(status, result))
+      .catch((error: Error) => {
+        status.className = "set-sync-state tone-warn";
+        status.textContent = error.message;
+      })
+      .finally(() => (check.disabled = false));
+  });
+  const scan = button(
+    ui.settings.localSourceScan,
+    () => {
+      progress.hidden = false;
+      progress.textContent = ui.common.starting;
+      void startLocalScan(source.sourceId)
+        .then((job) =>
+          followJob(job, progress, scan, afterScan),
+        )
+        .catch((error: Error) => {
+          progress.textContent = error.message;
+          scan.disabled = false;
+        });
+    },
+    "primary",
+  );
+  const remove = button(ui.settings.localSourceRemove, () => {
+    confirmation.hidden = !confirmation.hidden;
+  });
+  actions.append(check, scan, remove);
+  card.appendChild(actions);
+
+  const confirmation = el<HTMLDivElement>(`<div class="set-source-confirm" hidden></div>`);
+  const prompt = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+  prompt.textContent = ui.settings.localSourceRemovePrompt;
+  const confirmActions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
+  const cancel = button(ui.common.cancel, () => (confirmation.hidden = true));
+  const confirm = button(
+    ui.settings.localSourceRemoveConfirm,
+    () => {
+      confirm.disabled = true;
+      void removeLocalSource(source.sourceId)
+        .then(async () => {
+          progress.hidden = false;
+          progress.textContent = ui.settings.localSourceRemoveSuccess;
+          confirmation.hidden = true;
+          await refreshSources();
+          await refreshArchiveSourceOptions();
+        })
+        .catch((error: Error) => {
+          progress.hidden = false;
+          progress.textContent = error.message;
+        })
+        .finally(() => (confirm.disabled = false));
+    },
+    "danger",
+  );
+  confirmActions.append(cancel, confirm);
+  confirmation.append(prompt, confirmActions);
+  card.appendChild(confirmation);
+  return card;
+}
+
+function localSourcesSection(initialSources: LocalSourceOption[]): HTMLElement {
+  const s = section(ui.settings.localSourceAdd);
+  const body = s.querySelector(".set-body")!;
+  const addPath = el<HTMLInputElement>(`
+    <input type="text" class="set-select set-source-path" name="local-source-path"
+      placeholder="${ui.settings.localSourcePathPlaceholder}" autocomplete="off" spellcheck="false" />
+  `);
+  const pathField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
+  const pathLabel = el<HTMLSpanElement>(`<span></span>`);
+  pathLabel.textContent = ui.settings.localSourcePath;
+  pathField.append(pathLabel, addPath);
+  body.appendChild(pathField);
+
+  const nameInput = el<HTMLInputElement>(`<input type="text" class="set-select set-source-name" autocomplete="off" />`);
+  const nameField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
+  const nameLabel = el<HTMLSpanElement>(`<span></span>`);
+  nameLabel.textContent = ui.settings.localSourceLabel;
+  nameField.append(nameLabel, nameInput);
+  body.appendChild(nameField);
+
+  const addNote = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+  addNote.textContent = ui.settings.localSourceAddNote;
+  body.appendChild(addNote);
+  const addStatus = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
+  body.appendChild(addStatus);
+
+  const addActions = el<HTMLDivElement>(`<div class="set-actions set-source-actions"></div>`);
+  const choose = button(ui.settings.localSourceChooseFolder, () => {
+    void window.electronAPI?.selectDirectory?.().then((path) => {
+      if (!path) return;
+      addPath.value = path;
+      if (!nameInput.value.trim()) nameInput.value = folderName(path);
+    });
+  });
+  if (window.electronAPI?.selectDirectory) addActions.appendChild(choose);
+  const add = button(
+    ui.settings.localSourceAdd,
+    () => {
+      const directoryPath = addPath.value.trim();
+      const label = nameInput.value.trim() || folderName(directoryPath);
+      if (!directoryPath) {
+        addStatus.hidden = false;
+        addStatus.textContent = ui.settings.localSourcePathRequired;
+        addPath.focus();
+        return;
+      }
+      add.disabled = true;
+      addStatus.hidden = false;
+      addStatus.textContent = ui.common.starting;
+      void registerLocalSource(directoryPath, label)
+        .then(async () => {
+          addStatus.textContent = ui.settings.localSourceAdded;
+          addPath.value = "";
+          nameInput.value = "";
+          await refreshSources();
+          await refreshArchiveSourceOptions();
+        })
+        .catch((error: Error) => (addStatus.textContent = error.message))
+        .finally(() => (add.disabled = false));
+    },
+    "primary",
+  );
+  addActions.appendChild(add);
+  body.appendChild(addActions);
+
+  const list = el<HTMLDivElement>(`<div class="set-source-list"></div>`);
+  body.appendChild(list);
+  let sources = [...initialSources];
+  const render = () => {
+    list.replaceChildren();
+    if (!sources.length) {
+      const none = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+      none.textContent = ui.settings.localSourceNone;
+      list.appendChild(none);
+      return;
+    }
+    for (const source of sources) {
+      list.appendChild(localSourceCard(source, afterScan, refreshSources));
+    }
+  };
+  const refreshSources = async (): Promise<void> => {
+    const updated = await listLocalSources();
+    if (!updated) return;
+    sources = updated;
+    render();
+  };
+  const afterScan = () => {
+    void refreshArchive();
+    void refreshStatus();
+    void refreshCurrentArchive();
+    void refreshSources();
+  };
+  addPath.addEventListener("input", () => {
+    if (!nameInput.value.trim()) nameInput.value = folderName(addPath.value);
+  });
+  render();
   return s;
 }
 

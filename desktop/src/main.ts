@@ -458,6 +458,15 @@ function getSystemAccentColor(): string | null {
 
 ipcMain.handle("get-system-accent", () => getSystemAccentColor());
 
+ipcMain.handle("select-directory", async (): Promise<string | null> => {
+  const parent = BrowserWindow.getFocusedWindow();
+  const options = { properties: ["openDirectory"] as ("openDirectory")[] };
+  const result = parent
+    ? await dialog.showOpenDialog(parent, options)
+    : await dialog.showOpenDialog(options);
+  return result.canceled ? null : result.filePaths[0] ?? null;
+});
+
 /**
  * The passphrase that opens the encrypted screenshot descriptions.
  *

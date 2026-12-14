@@ -1,4 +1,4 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { dataFile } from "./paths.js";
 import { writeFileAtomic } from "./atomicWrite.js";
@@ -6,6 +6,7 @@ import type { ArchiveIndexFile, HomeIndexFile, PhotoShard, SearchIndexFile, Tran
 import { CONTENT_LANGUAGES, SCHEMA_VERSION } from "@travel-archive/shared";
 import { assertNotShrinking, indexRecords, shardRecords } from "./writeGuard.js";
 import { HOME_SCHEMA } from "./homeSchema.js";
+import { ensureRegistryVersionForSource, isSourceId } from "./localSources.js";
 
 /**
  * The local photo source's own store, under `data/local/`.
@@ -18,10 +19,13 @@ import { HOME_SCHEMA } from "./homeSchema.js";
  *
  * Layout:
  *
- *   data/local/index.json            nav + day structure for local sources
- *   data/local/photos/<yyyy-mm>.json every local PhotoRecord for that month
- *   data/local/search.json           local-only search index (optional)
- *   data/local/home.json             local-only map and day-out index
+ *   data/local/sources.json                  registered source identities
+ *   data/local/sources/<sourceId>/index.json  one source's nav + day structure
+ *   data/local/sources/<sourceId>/photos/     that source's monthly shards
+ *   data/local/sources/<sourceId>/search.json that source's search index
+ *   data/local/sources/<sourceId>/home.json   that source's map and day-outs
+ *   data/local/sources/<sourceId>/trips.json  that source's trip definitions
+ *   data/local/sources/<sourceId>/i18n/       that source's translations
  *
  * Only `dataFile("local", ...)` is ever used, every path is checked to stay
  * inside that directory, and every write is atomic (`writeFileAtomic`) because
@@ -36,6 +40,7 @@ export const LOCAL_INDEX_FILE = "index.json";
 export const LOCAL_HOME_FILE = "home.json";
 export const LOCAL_SEARCH_FILE = "search.json";
 export const LOCAL_PHOTOS_DIR = "photos";
+export const LOCAL_SOURCES_DIR = "sources";
 
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -61,6 +66,44 @@ function localPath(...segments: string[]): string {
   return target;
 }
 
+/** A source ID is a path component only after validation against the registry contract. */
+export function validateLocalSourceId(sourceId: string): string {
+  if (!isSourceId(sourceId)) throw new Error(`Invalid local source ID ${JSON.stringify(sourceId)}.`);
+  return sourceId;
+}
+
+function sourceRoot(sourceId: string): string {
+  return localPath(LOCAL_SOURCES_DIR, validateLocalSourceId(sourceId));
+}
+
+function sourcePath(sourceId: string, ...segments: string[]): string {
+  const root = resolve(sourceRoot(sourceId));
+  const target = resolve(dataFile("local", LOCAL_SOURCES_DIR, validateLocalSourceId(sourceId), ...segments));
+  if (target !== root && !target.startsWith(root.endsWith(sep) ? root : root + sep)) {
+    throw new Error(`Refusing a local source path outside ${root}: ${target}`);
+  }
+  return target;
+}
+
+function assertIndexSource(index: ArchiveIndexFile, sourceId: string): void {
+  const prefix = `local:${sourceId}:`;
+  for (const section of index.sections) {
+    for (const day of section.days) {
+      if (day.photoIds.some((id) => !id.startsWith(prefix))) {
+        throw new Error(`Local index for ${sourceId} contains a photo ID from another source.`);
+      }
+    }
+  }
+}
+
+function assertShardSource(shard: PhotoShard, sourceId: string): void {
+  for (const photo of Object.values(shard.photos)) {
+    if (photo.source?.kind !== "local" || photo.source.sourceId !== sourceId) {
+      throw new Error(`Local shard for ${sourceId} contains a record from another source.`);
+    }
+  }
+}
+
 /**
  * Throws unless `month` is exactly `yyyy-mm`, and returns it.
  *
@@ -76,8 +119,8 @@ export function validateLocalMonth(month: string): string {
 }
 
 /** The shard file for a validated month. */
-function shardPath(month: string): string {
-  return localPath(LOCAL_PHOTOS_DIR, `${validateLocalMonth(month)}.json`);
+function shardPath(sourceId: string, month: string): string {
+  return sourcePath(sourceId, LOCAL_PHOTOS_DIR, `${validateLocalMonth(month)}.json`);
 }
 
 function isNotFound(error: unknown): boolean {
@@ -107,6 +150,23 @@ async function readJson<T>(file: string): Promise<T | null> {
   }
 }
 
+/** Refuse an unpartitioned authoritative file instead of presenting it as an empty source. */
+export async function assertNoLegacyLocalFile(...segments: string[]): Promise<void> {
+  const file = localPath(...segments);
+  let exists = false;
+  try {
+    await lstat(file);
+    exists = true;
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
+  }
+  if (exists) {
+    throw new Error(
+      `Legacy flat local archive data at data/local/${segments.join("/")} requires an explicit migration. Existing files were left untouched.`,
+    );
+  }
+}
+
 /** An empty local index — no months and no sections until a local scan writes them. */
 export function emptyLocalIndex(): ArchiveIndexFile {
   return { schemaVersion: SCHEMA_VERSION, generatedAt: new Date().toISOString(), months: [], sections: [] };
@@ -118,54 +178,67 @@ export function emptyLocalShard(month: string): PhotoShard {
 }
 
 /** The local index, or an empty one when no local source has been indexed yet. */
-export async function loadLocalIndex(): Promise<ArchiveIndexFile> {
-  const existing = await readJson<ArchiveIndexFile>(localPath(LOCAL_INDEX_FILE));
-  if (!existing) return emptyLocalIndex();
+export async function loadLocalIndex(sourceId: string): Promise<ArchiveIndexFile> {
+  const existing = await readJson<ArchiveIndexFile>(sourcePath(sourceId, LOCAL_INDEX_FILE));
+  if (!existing) {
+    await assertNoLegacyLocalFile(LOCAL_INDEX_FILE);
+    await assertNoLegacyLocalFile(LOCAL_PHOTOS_DIR);
+    await assertNoLegacyLocalFile("trips.json");
+    await assertNoLegacyLocalFile("i18n");
+    return emptyLocalIndex();
+  }
 
   if (existing.schemaVersion > SCHEMA_VERSION) {
     throw new Error(
-      `data/local/${LOCAL_INDEX_FILE} is schema v${existing.schemaVersion}, newer than this build's v${SCHEMA_VERSION}. ` +
+      `data/local/${LOCAL_SOURCES_DIR}/${sourceId}/${LOCAL_INDEX_FILE} is schema v${existing.schemaVersion}, newer than this build's v${SCHEMA_VERSION}. ` +
         `Update the pipeline rather than overwriting the local store.`,
     );
   }
+  assertIndexSource(existing, sourceId);
   return existing;
 }
 
 /** Writes the local index atomically. Never touches the shared archive. */
-export async function saveLocalIndex(index: ArchiveIndexFile): Promise<void> {
-  await assertNotShrinking("local/index.json", indexRecords(index), indexRecords);
+export async function saveLocalIndex(sourceId: string, index: ArchiveIndexFile): Promise<void> {
+  const validSourceId = validateLocalSourceId(sourceId);
+  assertIndexSource(index, validSourceId);
+  await assertNotShrinking(`local/${LOCAL_SOURCES_DIR}/${validSourceId}/${LOCAL_INDEX_FILE}`, indexRecords(index), indexRecords);
   index.schemaVersion = SCHEMA_VERSION;
   index.generatedAt = new Date().toISOString();
-  await writeFileAtomic(localPath(LOCAL_INDEX_FILE), JSON.stringify(index, null, 2));
+  await ensureRegistryVersionForSource(validSourceId);
+  await writeFileAtomic(sourcePath(validSourceId, LOCAL_INDEX_FILE), JSON.stringify(index, null, 2));
 }
 
 /** The local map index, or null until local place data has been derived. */
-export async function loadLocalHomeIndex(): Promise<HomeIndexFile | null> {
-  const existing = await readJson<HomeIndexFile>(localPath(LOCAL_HOME_FILE));
+export async function loadLocalHomeIndex(sourceId: string): Promise<HomeIndexFile | null> {
+  const existing = await readJson<HomeIndexFile>(sourcePath(sourceId, LOCAL_HOME_FILE));
   if (existing && existing.schemaVersion > HOME_SCHEMA) {
     throw new Error(
-      `data/local/${LOCAL_HOME_FILE} is schema v${existing.schemaVersion}, newer than this build's v${HOME_SCHEMA}.`,
+      `data/local/${LOCAL_SOURCES_DIR}/${sourceId}/${LOCAL_HOME_FILE} is schema v${existing.schemaVersion}, newer than this build's v${HOME_SCHEMA}.`,
     );
   }
   return existing;
 }
 
 /** Writes only the local derived home data. It has no upload or dirty path. */
-export async function saveLocalHomeIndex(file: HomeIndexFile): Promise<number> {
+export async function saveLocalHomeIndex(sourceId: string, file: HomeIndexFile): Promise<number> {
   if (file.schemaVersion > HOME_SCHEMA) {
     throw new Error(`Cannot save local home schema v${file.schemaVersion}; this build supports v${HOME_SCHEMA}.`);
   }
   file.builtAt = new Date().toISOString();
   const body = JSON.stringify(file);
-  await writeFileAtomic(localPath(LOCAL_HOME_FILE), body);
+  await writeFileAtomic(sourcePath(sourceId, LOCAL_HOME_FILE), body);
   return Buffer.byteLength(body);
 }
 
 /** One month of local records, or an empty shard when it has never been scanned. */
-export async function loadLocalShard(month: string): Promise<PhotoShard> {
+export async function loadLocalShard(sourceId: string, month: string): Promise<PhotoShard> {
   const validMonth = validateLocalMonth(month);
-  const existing = await readJson<PhotoShard>(shardPath(validMonth));
-  if (!existing) return emptyLocalShard(validMonth);
+  const existing = await readJson<PhotoShard>(shardPath(sourceId, validMonth));
+  if (!existing) {
+    await assertNoLegacyLocalFile(LOCAL_PHOTOS_DIR, `${validMonth}.json`);
+    return emptyLocalShard(validMonth);
+  }
 
   // A file in this month's slot that claims another month is corruption, not a
   // shard to merge: silently returning it would put records under the wrong key.
@@ -174,13 +247,14 @@ export async function loadLocalShard(month: string): Promise<PhotoShard> {
       `data/local/${LOCAL_PHOTOS_DIR}/${validMonth}.json holds month ${JSON.stringify(existing.month)}; expected ${validMonth}.`,
     );
   }
+  assertShardSource(existing, sourceId);
   return existing;
 }
 
 /** Whether a shard file physically exists, independent of the local index. */
-export async function hasLocalShard(month: string): Promise<boolean> {
+export async function hasLocalShard(sourceId: string, month: string): Promise<boolean> {
   try {
-    return (await stat(shardPath(month))).isFile();
+    return (await stat(shardPath(sourceId, month))).isFile();
   } catch (error) {
     if (isNotFound(error)) return false;
     throw error;
@@ -188,16 +262,22 @@ export async function hasLocalShard(month: string): Promise<boolean> {
 }
 
 /** Writes one local month atomically, keyed by its own `month`. Never uploaded. */
-export async function saveLocalShard(shard: PhotoShard): Promise<void> {
+export async function saveLocalShard(sourceId: string, shard: PhotoShard): Promise<void> {
   const month = validateLocalMonth(shard.month);
-  await assertNotShrinking(`local/${LOCAL_PHOTOS_DIR}/${month}.json`, shardRecords(shard), shardRecords);
+  const validSourceId = validateLocalSourceId(sourceId);
+  assertShardSource(shard, validSourceId);
+  await assertNotShrinking(
+    `local/${LOCAL_SOURCES_DIR}/${validSourceId}/${LOCAL_PHOTOS_DIR}/${month}.json`,
+    shardRecords(shard),
+    shardRecords,
+  );
   shard.generatedAt = new Date().toISOString();
-  await writeFileAtomic(shardPath(month), JSON.stringify(shard, null, 2));
+  await writeFileAtomic(shardPath(validSourceId, month), JSON.stringify(shard, null, 2));
 }
 
 /** The local search index, or null when it has not been built yet. */
-export async function loadLocalSearchIndex(): Promise<SearchIndexFile | null> {
-  return readJson<SearchIndexFile>(localPath(LOCAL_SEARCH_FILE));
+export async function loadLocalSearchIndex(sourceId: string): Promise<SearchIndexFile | null> {
+  return readJson<SearchIndexFile>(sourcePath(sourceId, LOCAL_SEARCH_FILE));
 }
 
 /**
@@ -206,9 +286,9 @@ export async function loadLocalSearchIndex(): Promise<SearchIndexFile | null> {
  * Derived data, like the shared search index: losing it costs a rebuild, so it
  * carries no dirty flag — and being local-only, it must never be uploaded.
  */
-export async function saveLocalSearchIndex(file: SearchIndexFile): Promise<number> {
+export async function saveLocalSearchIndex(sourceId: string, file: SearchIndexFile): Promise<number> {
   const body = JSON.stringify(file);
-  await writeFileAtomic(localPath(LOCAL_SEARCH_FILE), body);
+  await writeFileAtomic(sourcePath(sourceId, LOCAL_SEARCH_FILE), body);
   return Buffer.byteLength(body);
 }
 
@@ -219,16 +299,16 @@ function validateLocalLanguage(lang: string): string {
   return lang;
 }
 
-function translationPath(lang: string, part: string): string {
+function translationPath(sourceId: string, lang: string, part: string): string {
   const validLang = validateLocalLanguage(lang);
-  if (part === "index") return localPath("i18n", validLang, "index.json");
+  if (part === "index") return sourcePath(sourceId, "i18n", validLang, "index.json");
   const validMonth = validateLocalMonth(part);
-  return localPath("i18n", validLang, "photos", `${validMonth}.json`);
+  return sourcePath(sourceId, "i18n", validLang, "photos", `${validMonth}.json`);
 }
 
-export function emptyLocalTranslations(lang: string, part: string): TranslationFile {
+export function emptyLocalTranslations(sourceId: string, lang: string, part: string): TranslationFile {
   const validLang = validateLocalLanguage(lang);
-  translationPath(validLang, part);
+  translationPath(sourceId, validLang, part);
   const file: TranslationFile = {
     lang: validLang,
     sourceLang: "en",
@@ -244,9 +324,15 @@ export function emptyLocalTranslations(lang: string, part: string): TranslationF
 }
 
 /** Reads only `data/local/i18n`; a missing sidecar is an empty local file. */
-export async function loadLocalTranslations(lang: string, part: string): Promise<TranslationFile> {
-  const file = await readJson<TranslationFile>(translationPath(lang, part));
-  if (!file) return emptyLocalTranslations(lang, part);
+export async function loadLocalTranslations(sourceId: string, lang: string, part: string): Promise<TranslationFile> {
+  const filePath = translationPath(sourceId, lang, part);
+  const file = await readJson<TranslationFile>(filePath);
+  if (!file) {
+    const validLang = validateLocalLanguage(lang);
+    if (part === "index") await assertNoLegacyLocalFile("i18n", validLang, "index.json");
+    else await assertNoLegacyLocalFile("i18n", validLang, "photos", `${validateLocalMonth(part)}.json`);
+    return emptyLocalTranslations(sourceId, lang, part);
+  }
   if (file.lang !== lang || file.sourceLang !== "en") {
     throw new Error(`Local translation metadata does not match ${lang}/${part}.`);
   }
@@ -254,24 +340,27 @@ export async function loadLocalTranslations(lang: string, part: string): Promise
 }
 
 /** Writes a local translation sidecar atomically. No shared archive writer is involved. */
-export async function saveLocalTranslations(lang: string, part: string, file: TranslationFile): Promise<void> {
+export async function saveLocalTranslations(sourceId: string, lang: string, part: string, file: TranslationFile): Promise<void> {
   validateLocalLanguage(lang);
   if (file.lang !== lang || file.sourceLang !== "en") throw new Error("Local translation metadata does not match its path.");
   file.generatedAt = new Date().toISOString();
-  await writeFileAtomic(translationPath(lang, part), JSON.stringify(file, null, 2));
+  await writeFileAtomic(translationPath(sourceId, lang, part), JSON.stringify(file, null, 2));
 }
 
 /** Months with a local captions sidecar; no Graph or shared metadata reads. */
-export async function localTranslationParts(lang: string): Promise<string[]> {
+export async function localTranslationParts(sourceId: string, lang: string): Promise<string[]> {
   const validLang = validateLocalLanguage(lang);
   try {
-    const files = await readdir(localPath("i18n", validLang, "photos"));
+    const files = await readdir(sourcePath(sourceId, "i18n", validLang, "photos"));
     return files
       .filter((name) => /^\d{4}-(0[1-9]|1[0-2])\.json$/.test(name))
       .map((name) => name.slice(0, -5))
       .sort();
   } catch (error) {
-    if (isNotFound(error)) return [];
+    if (isNotFound(error)) {
+      await assertNoLegacyLocalFile("i18n", validLang, "photos");
+      return [];
+    }
     throw error;
   }
 }

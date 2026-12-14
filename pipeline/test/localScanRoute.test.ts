@@ -112,14 +112,15 @@ describe("POST /jobs/local-scan", () => {
     });
 
     // Nothing scans while the source is merely registered.
-    expect(existsSync(join(home, "data", "local", "photos", "2025-04.json"))).toBe(false);
+    const sourceArchive = join(home, "data", "local", "sources", source.sourceId);
+    expect(existsSync(join(sourceArchive, "photos", "2025-04.json"))).toBe(false);
 
     const denied = await call(all, "/jobs/local-scan", REMOTE, {
       sourceId: source.sourceId,
       volumeRoots: [volume],
     });
     expect(denied.status).toBe(403);
-    expect(existsSync(join(home, "data", "local", "photos", "2025-04.json"))).toBe(false);
+    expect(existsSync(join(sourceArchive, "photos", "2025-04.json"))).toBe(false);
 
     const accepted = await call(all, "/jobs/local-scan", LOCAL, {
       sourceId: source.sourceId,
@@ -131,7 +132,7 @@ describe("POST /jobs/local-scan", () => {
 
     expect(finished?.status).toBe("done");
     expect(finished?.result?.indexed).toBe(1);
-    expect(existsSync(join(home, "data", "local", "photos", "2025-04.json"))).toBe(true);
+    expect(existsSync(join(sourceArchive, "photos", "2025-04.json"))).toBe(true);
     expect(existsSync(join(home, "data", "photos", "2025-04.json"))).toBe(false);
     expect((await readRegistry()).sources[0].lastFullScanAt).toBeTruthy();
 
@@ -145,13 +146,14 @@ describe("POST /jobs/local-scan", () => {
     expect(unconfirmed.status).toBe(428);
     expect(unconfirmed.body).toContain("configured AI provider");
 
-    const organizePlan = await call(all, "/jobs/local-organize/plan", LOCAL, {});
+    const organizePlan = await call(all, "/jobs/local-organize/plan", LOCAL, { sourceId: source.sourceId });
     expect(organizePlan.status).toBe(200);
-    const organizeUnconfirmed = await call(all, "/jobs/local-organize", LOCAL, { confirmExternalAi: false });
+    const organizeUnconfirmed = await call(all, "/jobs/local-organize", LOCAL, { sourceId: source.sourceId, confirmExternalAi: false });
     expect(organizeUnconfirmed.status).toBe(428);
     expect(organizeUnconfirmed.body).toContain("captions and day notes");
 
     const tripPlan = await call(all, "/jobs/local-trip/plan", LOCAL, {
+      sourceId: source.sourceId,
       startDate: "2025-04-12",
       endDate: "2025-04-12",
     });
@@ -164,15 +166,17 @@ describe("POST /jobs/local-scan", () => {
       modelCalls: 0,
     });
     const tripUnconfirmed = await call(all, "/jobs/local-trip", LOCAL, {
+      sourceId: source.sourceId,
       startDate: "2025-04-12",
       endDate: "2025-04-12",
       confirmExternalAi: false,
     });
     expect(tripUnconfirmed.status).toBe(428);
 
-    const translatePlan = await call(all, "/jobs/local-translate/plan", LOCAL, { lang: "zh-Hans", scope: "all" });
+    const translatePlan = await call(all, "/jobs/local-translate/plan", LOCAL, { sourceId: source.sourceId, lang: "zh-Hans", scope: "all" });
     expect(translatePlan.status).toBe(200);
     const translateUnconfirmed = await call(all, "/jobs/local-translate", LOCAL, {
+      sourceId: source.sourceId,
       lang: "zh-Hans",
       scope: "all",
       confirmExternalAi: false,

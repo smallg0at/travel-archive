@@ -24,13 +24,13 @@ export interface LocalSearchIndexResult {
  * Rebuilds the local-only search index. This module has no Graph or shared
  * archive writer dependency; the resulting bytes stay under `data/local/`.
  */
-export async function buildLocalSearchIndex(onProgress?: ProgressFn): Promise<LocalSearchIndexResult> {
+export async function buildLocalSearchIndex(sourceId: string, onProgress?: ProgressFn): Promise<LocalSearchIndexResult> {
   onProgress?.({ phase: "saving", message: "Building the local search index..." });
-  const index = await loadLocalIndex();
+  const index = await loadLocalIndex(sourceId);
   const photos: SearchIndexFile["photos"] = [];
 
   for (const summary of index.months) {
-    const shard = await loadLocalShard(summary.month);
+    const shard = await loadLocalShard(sourceId, summary.month);
     for (const photo of Object.values(shard.photos)) {
       if (!mayBeAnalyzed(photo) || withheldFromSummaries(photo)) continue;
       const text = clean([photo.caption, photo.place, photo.placeNames?.en, photo.placeNames?.zh]);
@@ -64,7 +64,7 @@ export async function buildLocalSearchIndex(onProgress?: ProgressFn): Promise<Lo
     days,
     trips,
   };
-  const bytes = await saveLocalSearchIndex(file);
+  const bytes = await saveLocalSearchIndex(sourceId, file);
   onProgress?.({
     message: `Local search index: ${photos.length} photo(s), ${days.length} day(s), ${trips.length} trip(s).`,
   });
@@ -72,6 +72,6 @@ export async function buildLocalSearchIndex(onProgress?: ProgressFn): Promise<Lo
 }
 
 /** Whether a local search index has been built yet, without touching OneDrive. */
-export async function hasLocalSearchIndex(): Promise<boolean> {
-  return (await loadLocalSearchIndex()) !== null;
+export async function hasLocalSearchIndex(sourceId: string): Promise<boolean> {
+  return (await loadLocalSearchIndex(sourceId)) !== null;
 }

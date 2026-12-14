@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ArchiveIndexFile } from "@travel-archive/shared";
@@ -8,6 +8,7 @@ import { loadLocalTripDefinitions, localTripId, writeLocalTripDefinitions } from
 
 let home = "";
 const previousHome = process.env.ARCHIVE_HOME;
+const SOURCE_ID = "source-a";
 
 async function useHome(): Promise<void> {
   home = await mkdtemp(join(tmpdir(), "local-trip-defs-"));
@@ -56,16 +57,16 @@ describe("local trip definitions", () => {
       startDate: "2025-04-12",
       endDate: "2025-04-12",
     };
-    await writeLocalTripDefinitions([trip]);
+    await writeLocalTripDefinitions(SOURCE_ID, [trip]);
 
-    await expect(loadLocalTripDefinitions()).resolves.toEqual([trip]);
-    expect(existsSync(join(home, "data", "local", "trips.json"))).toBe(true);
+    await expect(loadLocalTripDefinitions(SOURCE_ID)).resolves.toEqual([trip]);
+    expect(existsSync(join(home, "data", "local", "sources", SOURCE_ID, "trips.json"))).toBe(true);
     expect(existsSync(join(home, "data", "trips.json"))).toBe(false);
   });
 
   it("recovers missing definitions from the local index only", async () => {
     await useHome();
-    const recovered = await loadLocalTripDefinitions(indexWithTrip());
+    const recovered = await loadLocalTripDefinitions(SOURCE_ID, indexWithTrip());
 
     expect(recovered).toEqual([
       {
@@ -78,21 +79,38 @@ describe("local trip definitions", () => {
     expect(existsSync(join(home, "data", "trips.json"))).toBe(false);
   });
 
+  it("does not hide legacy flat trip definitions when a source partition is missing", async () => {
+    await useHome();
+    const legacyPath = join(home, "data", "local", "trips.json");
+    const definitions = [{
+      id: "local-trip-city-2025-04-12",
+      name: "City visit",
+      startDate: "2025-04-12",
+      endDate: "2025-04-12",
+    }];
+    await mkdir(join(home, "data", "local"), { recursive: true });
+    const text = JSON.stringify(definitions);
+    await writeFile(legacyPath, text, "utf-8");
+
+    await expect(loadLocalTripDefinitions(SOURCE_ID)).rejects.toThrow(/requires an explicit migration/);
+    expect(await readFile(legacyPath, "utf-8")).toBe(text);
+  });
+
   it("refuses corrupt stored definitions rather than treating them as empty", async () => {
     await useHome();
-    const dir = join(home, "data", "local");
+    const dir = join(home, "data", "local", "sources", SOURCE_ID);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "trips.json"), "{bad json");
 
-    await expect(loadLocalTripDefinitions()).rejects.toThrow("Could not read data/local/trips.json");
+    await expect(loadLocalTripDefinitions(SOURCE_ID)).rejects.toThrow(`Could not read data/local/sources/${SOURCE_ID}/trips.json`);
   });
 
   it("refuses parseable definitions with the wrong shape", async () => {
     await useHome();
-    const dir = join(home, "data", "local");
+    const dir = join(home, "data", "local", "sources", SOURCE_ID);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "trips.json"), JSON.stringify({ id: "trip-cloud" }));
 
-    await expect(loadLocalTripDefinitions()).rejects.toThrow("must be an array");
+    await expect(loadLocalTripDefinitions(SOURCE_ID)).rejects.toThrow("must be an array");
   });
 });

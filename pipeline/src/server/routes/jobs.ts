@@ -36,6 +36,10 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
     json(res, 403, { error: "Local only" });
     return true;
   };
+  const registeredSource = async (sourceId: unknown) => {
+    if (typeof sourceId !== "string" || !isSourceId(sourceId)) return null;
+    return (await readRegistry()).sources.find((source) => source.sourceId === sourceId) ?? null;
+  };
 
   return [
   [/^\/jobs$/, "GET", (req, res) => (remote(req, res) ? undefined : json(res, 200, jobs.listJobs()))],
@@ -236,7 +240,8 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
     "POST",
     async (req, res) => {
       if (remote(req, res)) return;
-      const body = await readJsonBody<{ only?: unknown; force?: unknown; days?: unknown }>(req);
+      const body = await readJsonBody<{ sourceId?: unknown; only?: unknown; force?: unknown; days?: unknown }>(req);
+      if (!(await registeredSource(body.sourceId))) return json(res, 404, { error: "Unknown local photo source" });
       if (
         (body.only !== undefined && body.only !== null && typeof body.only !== "string") ||
         (body.force !== undefined && typeof body.force !== "boolean") ||
@@ -248,6 +253,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
         res,
         200,
         await planLocalOrganize({
+          sourceId: body.sourceId as string,
           only: (body.only as string | null | undefined) ?? null,
           force: body.force === true,
           days: (body.days as string[] | null | undefined) ?? null,
@@ -263,6 +269,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
       if (refuseIfBusy(res)) return;
       const body = await readJsonBody<{
         only?: unknown;
+        sourceId?: unknown;
         force?: unknown;
         days?: unknown;
         confirmExternalAi?: unknown;
@@ -273,6 +280,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
           detail: "Local captions and day notes will be sent to the configured AI provider.",
         });
       }
+      if (!(await registeredSource(body.sourceId))) return json(res, 404, { error: "Unknown local photo source" });
       if (
         (body.only !== undefined && body.only !== null && typeof body.only !== "string") ||
         (body.force !== undefined && typeof body.force !== "boolean") ||
@@ -281,6 +289,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
         return json(res, 400, { error: "only, force or days has an invalid value" });
       }
       const opts = {
+        sourceId: body.sourceId as string,
         only: (body.only as string | null | undefined) ?? null,
         force: body.force === true,
         days: (body.days as string[] | null | undefined) ?? null,
@@ -297,7 +306,8 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
     "POST",
     async (req, res) => {
       if (remote(req, res)) return;
-      const body = await readJsonBody<{ startDate?: unknown; endDate?: unknown; allowMissingSummaries?: unknown }>(req);
+      const body = await readJsonBody<{ sourceId?: unknown; startDate?: unknown; endDate?: unknown; allowMissingSummaries?: unknown }>(req);
+      if (!(await registeredSource(body.sourceId))) return json(res, 404, { error: "Unknown local photo source" });
       if (typeof body.startDate !== "string" || typeof body.endDate !== "string") {
         return json(res, 400, { error: "startDate and endDate are required" });
       }
@@ -308,6 +318,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
         res,
         200,
         await planLocalTrip({
+          sourceId: body.sourceId as string,
           startDate: body.startDate,
           endDate: body.endDate,
           name: null,
@@ -325,6 +336,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
       if (remote(req, res)) return;
       if (refuseIfBusy(res)) return;
       const body = await readJsonBody<{
+        sourceId?: unknown;
         startDate?: unknown;
         endDate?: unknown;
         name?: unknown;
@@ -339,6 +351,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
           detail: "Local captions, day notes and trip text will be sent to the configured AI provider.",
         });
       }
+      if (!(await registeredSource(body.sourceId))) return json(res, 404, { error: "Unknown local photo source" });
       if (typeof body.startDate !== "string" || typeof body.endDate !== "string") {
         return json(res, 400, { error: "startDate and endDate are required" });
       }
@@ -359,6 +372,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
         return json(res, 400, { error: "name, notes, documents or allowMissingSummaries has an invalid value" });
       }
       const opts = {
+        sourceId: body.sourceId as string,
         startDate: body.startDate,
         endDate: body.endDate,
         name: (body.name as string | null | undefined) ?? null,
@@ -398,10 +412,11 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
     "POST",
     async (req, res) => {
       if (remote(req, res)) return;
-      const body = await readJsonBody<{ lang?: unknown; scope?: unknown; only?: unknown }>(req);
+      const body = await readJsonBody<{ sourceId?: unknown; lang?: unknown; scope?: unknown; only?: unknown }>(req);
+      if (!(await registeredSource(body.sourceId))) return json(res, 404, { error: "Unknown local photo source" });
       const parsed = parseTranslateOptions(body);
       if ("error" in parsed) return json(res, 400, { error: parsed.error });
-      return json(res, 200, await planLocalTranslate(parsed));
+      return json(res, 200, await planLocalTranslate({ ...parsed, sourceId: body.sourceId as string }));
     },
   ],
   [
@@ -411,6 +426,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
       if (remote(req, res)) return;
       if (refuseIfBusy(res)) return;
       const body = await readJsonBody<{
+        sourceId?: unknown;
         lang?: unknown;
         scope?: unknown;
         only?: unknown;
@@ -422,12 +438,16 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
           detail: "Local captions and day/trip text will be sent to the configured AI provider.",
         });
       }
+      if (!(await registeredSource(body.sourceId))) return json(res, 404, { error: "Unknown local photo source" });
       const parsed = parseTranslateOptions(body);
       if ("error" in parsed) return json(res, 400, { error: parsed.error });
       return json(
         res,
         202,
-        jobs.start({ kind: "translate", run: (onProgress, signal) => runLocalTranslate(parsed, onProgress, signal) }),
+        jobs.start({
+          kind: "translate",
+          run: (onProgress, signal) => runLocalTranslate({ ...parsed, sourceId: body.sourceId as string }, onProgress, signal),
+        }),
       );
     },
   ],

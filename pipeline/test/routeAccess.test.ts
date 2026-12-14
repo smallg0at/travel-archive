@@ -117,12 +117,12 @@ describe("answers about the machine are local only", () => {
   it("hides local day and trip write routes from LAN readers", async () => {
     const content = contentRoutes(ctx);
     const trips = tripRoutes(ctx);
-    expect((await callPost(content, "/days/local/2025-04-12", REMOTE, { summary: "leak" })).status).toBe(404);
+    expect((await callPost(content, "/days/local/source-a/2025-04-12", REMOTE, { summary: "leak" })).status).toBe(404);
     for (const [path, body] of [
       ["/trips/local/define", { startDate: "2025-04-12", endDate: "2025-04-12", name: "Trip" }],
-      ["/trips/local/local-trip-x/rename", { name: "Trip" }],
-      ["/trips/local/local-trip-x/edit", { narrative: "Trip text" }],
-      ["/trips/local/local-trip-x/delete", {}],
+      ["/trips/local/source-a/local-trip-x/rename", { name: "Trip" }],
+      ["/trips/local/source-a/local-trip-x/edit", { narrative: "Trip text" }],
+      ["/trips/local/source-a/local-trip-x/delete", {}],
     ] as const) {
       expect((await callPost(trips, path, REMOTE, body)).status, path).toBe(404);
     }

@@ -5,6 +5,7 @@
 import { defineTrip, deleteTrip, editTrip, renameTrip } from "../../jobs/trip.js";
 import { defineLocalTrip, deleteLocalTrip, editLocalTrip, renameLocalTrip } from "../../jobs/localTrip.js";
 import { dismissTripSuggestion, listTripSuggestions } from "../../jobs/tripSuggest.js";
+import { isSourceId, readRegistry } from "../../localSources.js";
 import { json, readJsonBody, refuseIfBusy, type Route } from "../http.js";
 import * as jobs from "../jobs.js";
 import type { RouteContext } from "./context.js";
@@ -17,23 +18,29 @@ export const tripRoutes = (ctx: RouteContext): Route[] => [
     async (req, res) => {
       if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
       if (refuseIfBusy(res)) return;
-      const body = await readJsonBody<{ startDate?: string; endDate?: string; name?: string }>(req);
+      const body = await readJsonBody<{ sourceId?: string; startDate?: string; endDate?: string; name?: string }>(req);
+      if (!body.sourceId || !isSourceId(body.sourceId) || !(await readRegistry()).sources.some((source) => source.sourceId === body.sourceId)) {
+        return json(res, 404, { error: "Unknown local photo source" });
+      }
       try {
-        json(res, 200, await defineLocalTrip(body.startDate ?? "", body.endDate ?? "", body.name ?? ""));
+        json(res, 200, await defineLocalTrip(body.sourceId, body.startDate ?? "", body.endDate ?? "", body.name ?? ""));
       } catch (err) {
         json(res, 400, { error: (err as Error).message });
       }
     },
   ],
   [
-    /^\/trips\/local\/([^/]+)\/rename$/,
+    /^\/trips\/local\/([^/]+)\/([^/]+)\/rename$/,
     "POST",
-    async (req, res, [encodedId]) => {
+    async (req, res, [sourceId, encodedId]) => {
       if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
       if (refuseIfBusy(res)) return;
+      if (!isSourceId(sourceId) || !(await readRegistry()).sources.some((source) => source.sourceId === sourceId)) {
+        return json(res, 404, { error: "Unknown local photo source" });
+      }
       const body = await readJsonBody<{ name?: string }>(req);
       try {
-        await renameLocalTrip(decodeURIComponent(encodedId).replace(/^local:/, ""), body.name ?? "");
+        await renameLocalTrip(sourceId, decodeURIComponent(encodedId).replace(/^local:/, ""), body.name ?? "");
         json(res, 200, { ok: true });
       } catch (err) {
         json(res, 400, { error: (err as Error).message });
@@ -41,13 +48,16 @@ export const tripRoutes = (ctx: RouteContext): Route[] => [
     },
   ],
   [
-    /^\/trips\/local\/([^/]+)\/delete$/,
+    /^\/trips\/local\/([^/]+)\/([^/]+)\/delete$/,
     "POST",
-    async (req, res, [encodedId]) => {
+    async (req, res, [sourceId, encodedId]) => {
       if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
       if (refuseIfBusy(res)) return;
+      if (!isSourceId(sourceId) || !(await readRegistry()).sources.some((source) => source.sourceId === sourceId)) {
+        return json(res, 404, { error: "Unknown local photo source" });
+      }
       try {
-        await deleteLocalTrip(decodeURIComponent(encodedId).replace(/^local:/, ""));
+        await deleteLocalTrip(sourceId, decodeURIComponent(encodedId).replace(/^local:/, ""));
         json(res, 200, { ok: true });
       } catch (err) {
         json(res, 400, { error: (err as Error).message });
@@ -55,14 +65,17 @@ export const tripRoutes = (ctx: RouteContext): Route[] => [
     },
   ],
   [
-    /^\/trips\/local\/([^/]+)\/edit$/,
+    /^\/trips\/local\/([^/]+)\/([^/]+)\/edit$/,
     "POST",
-    async (req, res, [encodedId]) => {
+    async (req, res, [sourceId, encodedId]) => {
       if (!ctx.access.isLocal(req)) return json(res, 404, { error: "No such route" });
       if (refuseIfBusy(res)) return;
+      if (!isSourceId(sourceId) || !(await readRegistry()).sources.some((source) => source.sourceId === sourceId)) {
+        return json(res, 404, { error: "Unknown local photo source" });
+      }
       const body = await readJsonBody<{ narrative?: string | null; name?: string | null; lang?: string | null }>(req);
       try {
-        const edits = await editLocalTrip(decodeURIComponent(encodedId).replace(/^local:/, ""), body);
+        const edits = await editLocalTrip(sourceId, decodeURIComponent(encodedId).replace(/^local:/, ""), body);
         json(res, 200, { ok: true, edits });
       } catch (err) {
         json(res, 400, { error: (err as Error).message });

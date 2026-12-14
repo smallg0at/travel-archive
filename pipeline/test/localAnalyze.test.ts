@@ -71,7 +71,7 @@ describe("local analyze", () => {
       undefined,
       { provider, assertGazetteerReady: async () => {} },
     );
-    const shard = await loadLocalShard("2025-04");
+    const shard = await loadLocalShard(source.sourceId, "2025-04");
     const photo = Object.values(shard.photos)[0];
 
     expect(result.analyzed).toBe(1);
@@ -80,8 +80,8 @@ describe("local analyze", () => {
     expect(received?.imageBase64.length).toBeGreaterThan(0);
     expect(photo.caption).toBe("A test image");
     expect(photo.analyzedAt).toBeTruthy();
-    expect(await loadLocalSearchIndex()).toMatchObject({ idPrefix: "", photos: [[photo.id, "2025-04-12", "a test image", "test"]] });
-    expect((await loadLocalIndex()).months[0].analyzedCount).toBe(1);
+    expect(await loadLocalSearchIndex(source.sourceId)).toMatchObject({ idPrefix: "", photos: [[photo.id, "2025-04-12", "a test image", "test"]] });
+    expect((await loadLocalIndex(source.sourceId)).months[0].analyzedCount).toBe(1);
     expect(await import("node:fs").then(({ existsSync }) => existsSync(join(home, "data", "index.json")))).toBe(false);
     expect(await import("node:fs").then(({ existsSync }) => existsSync(join(home, "data", "search.json")))).toBe(false);
   });
@@ -109,7 +109,7 @@ describe("local analyze", () => {
       },
     );
 
-    const current = Object.values((await loadLocalShard("2025-04")).photos)[0];
+    const current = Object.values((await loadLocalShard(source.sourceId, "2025-04")).photos)[0];
     expect(result.stale).toBe(1);
     expect(calls).toBe(0);
     expect(current.caption).toBeNull();
@@ -138,7 +138,7 @@ describe("local analyze", () => {
       { sourceId: source.sourceId, label: source.label, rootPath: sourceDir },
       () => {},
     );
-    const rescanned = Object.values((await loadLocalShard("2025-04")).photos)[0];
+    const rescanned = Object.values((await loadLocalShard(source.sourceId, "2025-04")).photos)[0];
     expect(rescanned.source?.kind === "local" && rescanned.source.pendingFingerprint).toBeFalsy();
     expect(rescanned.analyzedAt).toBeNull();
   });
@@ -157,7 +157,7 @@ describe("local analyze", () => {
     const source = await registerSource({ volumeRoot: volume, relativeDir: "photos", label: "Duplicate fixture" });
     await runLocalScan({ sourceId: source.sourceId, label: source.label, rootPath: sourceDir }, () => {});
 
-    const before = Object.values((await loadLocalShard("2025-04")).photos);
+    const before = Object.values((await loadLocalShard(source.sourceId, "2025-04")).photos);
     expect(before).toHaveLength(2);
     expect(before.every((photo) => photo.duplicateGroupId !== null)).toBe(true);
     const representative = before.find((photo) => photo.isDuplicateRepresentative)!;
@@ -184,7 +184,7 @@ describe("local analyze", () => {
       },
     );
 
-    const after = Object.values((await loadLocalShard("2025-04")).photos);
+    const after = Object.values((await loadLocalShard(source.sourceId, "2025-04")).photos);
     expect(result.stale).toBe(1);
     expect(calls).toBe(0);
     expect(after.every((photo) => photo.duplicateGroupId === null)).toBe(true);

@@ -351,6 +351,39 @@ export async function syncStatus(opts: { cached?: boolean } = {}): Promise<SyncS
 
 export type ConflictChoice = "upload-mine" | "replace-mine";
 
+export interface LocalSourceOption {
+  sourceId: string;
+  label: string;
+  relativeDir: string;
+  ignore: string[];
+  registeredAt: string;
+  lastMountPath: string | null;
+  lastFullScanAt: string | null;
+}
+
+export interface LocalSourceLocation {
+  volumeRoot: string;
+  relativeDir: string;
+  absoluteDir: string;
+  matchedBy: "volume-root" | "last-mount-path";
+}
+
+export type LocalSourceResolution =
+  | ({ status: "online" } & LocalSourceLocation)
+  | { status: "offline"; sourceId: string; reason: string; detail: string | null }
+  | {
+      status: "ambiguous";
+      sourceId: string;
+      reason: "multiple-mounts";
+      candidates: LocalSourceLocation[];
+      detail: string;
+    };
+
+export interface LocalArchiveFetch<T> {
+  reachable: boolean;
+  data: T | null;
+}
+
 /** Starts a sync job. `resolve` is required only when the state is a conflict. */
 export function startSync(body: { checkOnly?: boolean; resolve?: ConflictChoice } = {}): Promise<JobRecord> {
   return post<JobRecord>("/sync", body);
@@ -398,6 +431,62 @@ export async function localArchiveJson<T>(path: string): Promise<T | null> {
   }
 }
 
+/** Reads an owner-only source view and distinguishes a missing file from a dead local server. */
+export async function fetchLocalArchiveFile<T>(path: string): Promise<LocalArchiveFetch<T>> {
+  if (!hasJobServer || !isLocalMachine) return { reachable: false, data: null };
+  try {
+    const res = await apiFetch(`/archive/${path}`, {
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+      cache: "no-store",
+    });
+    if (res.status === 404) return { reachable: true, data: null };
+    if (!res.ok) return { reachable: true, data: null };
+    return { reachable: true, data: (await res.json()) as T };
+  } catch {
+    return { reachable: false, data: null };
+  }
+}
+
+/** Reads the registered local sources only. It never resolves mounts or starts a scan. */
+export async function listLocalSources(): Promise<LocalSourceOption[] | null> {
+  if (!hasJobServer || !isLocalMachine || !canWrite()) return null;
+  try {
+    const res = await apiFetch("/sources/local", {
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as { sources?: unknown };
+    if (!Array.isArray(body.sources)) return null;
+    return body.sources.filter(
+      (source): source is LocalSourceOption =>
+        !!source &&
+        typeof source === "object" &&
+        typeof (source as LocalSourceOption).sourceId === "string" &&
+        typeof (source as LocalSourceOption).label === "string",
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function registerLocalSource(directoryPath: string, label: string): Promise<LocalSourceOption> {
+  return post<LocalSourceOption>("/sources/local", { directoryPath, label });
+}
+
+export function removeLocalSource(sourceId: string): Promise<{ ok: boolean }> {
+  return post<{ ok: boolean }>("/sources/local/remove", { sourceId });
+}
+
+export function resolveLocalSource(sourceId: string): Promise<LocalSourceResolution> {
+  return post<LocalSourceResolution>("/sources/local/resolve", { sourceId });
+}
+
+/** Explicit user action. The server resolves this source, then scans only it. */
+export function startLocalScan(sourceId: string): Promise<JobRecord> {
+  return post<JobRecord>("/jobs/local-scan", { sourceId });
+}
+
 /**
  * Ask the server to fill its cache for these photos, ahead of the browser
  * needing them.
@@ -438,6 +527,13 @@ export async function archiveStatus(): Promise<ArchiveStatus | null> {
 /** What an analyze run would cost. Spends nothing — shown before the user commits. */
 export function planAnalyze(body: { from?: string; to?: string; limit?: number }): Promise<AnalyzePlan> {
   return post<AnalyzePlan>("/jobs/analyze/plan", body);
+}
+
+export function planLocalAnalyze(
+  sourceId: string,
+  body: { from?: string; to?: string; limit?: number } = {},
+): Promise<AnalyzePlan> {
+  return post<AnalyzePlan>("/jobs/local-analyze/plan", { ...body, sourceId });
 }
 
 /**
@@ -724,6 +820,13 @@ export function startAnalyze(body: { from?: string; to?: string; limit?: number;
   return post<JobRecord>("/jobs/analyze", body);
 }
 
+export function startLocalAnalyze(
+  sourceId: string,
+  body: { from?: string; to?: string; limit?: number; confirmExternalAi: true },
+): Promise<JobRecord> {
+  return post<JobRecord>("/jobs/local-analyze", { ...body, sourceId });
+}
+
 /** Submitted caption batches, newest last. Null with no backend. */
 export async function listBatches(): Promise<AnalyzeBatchStatus[] | null> {
   try {
@@ -857,8 +960,22 @@ export function planOrganize(body: { only?: string; force?: boolean } = {}): Pro
   return post<OrganizePlan>("/jobs/organize/plan", body);
 }
 
+export function planLocalOrganize(
+  sourceId: string,
+  body: { only?: string; force?: boolean; days?: string[] } = {},
+): Promise<OrganizePlan> {
+  return post<OrganizePlan>("/jobs/local-organize/plan", { ...body, sourceId });
+}
+
 export function startOrganize(body: { only?: string; force?: boolean; days?: string[] }): Promise<JobRecord> {
   return post<JobRecord>("/jobs/organize", body);
+}
+
+export function startLocalOrganize(
+  sourceId: string,
+  body: { only?: string; force?: boolean; days?: string[]; confirmExternalAi: true },
+): Promise<JobRecord> {
+  return post<JobRecord>("/jobs/local-organize", { ...body, sourceId });
 }
 
 type TranslateBody = { lang: string; scope: import("@travel-archive/shared").TranslateScope };
@@ -868,9 +985,20 @@ export function planTranslate(body: TranslateBody): Promise<import("@travel-arch
   return post("/jobs/translate/plan", body);
 }
 
+export function planLocalTranslate(
+  sourceId: string,
+  body: TranslateBody,
+): Promise<import("@travel-archive/shared").TranslatePlan> {
+  return post("/jobs/local-translate/plan", { ...body, sourceId });
+}
+
 /** Existing text into the second language — text-only model calls. */
 export function startTranslate(body: TranslateBody): Promise<JobRecord> {
   return post<JobRecord>("/jobs/translate", body);
+}
+
+export function startLocalTranslate(sourceId: string, body: TranslateBody & { confirmExternalAi: true }): Promise<JobRecord> {
+  return post<JobRecord>("/jobs/local-translate", { ...body, sourceId });
 }
 
 /**
@@ -897,6 +1025,10 @@ export interface DayEditResult {
 
 export function editDay(date: string, patch: DayPatch): Promise<DayEditResult> {
   return post<DayEditResult>(`/days/${date}`, patch);
+}
+
+export function editLocalDay(sourceId: string, date: string, patch: DayPatch): Promise<DayEditResult> {
+  return post<DayEditResult>(`/days/local/${date}`, { ...patch, sourceId });
 }
 
 /**
@@ -947,13 +1079,39 @@ export interface TripRequest {
   allowMissingSummaries?: boolean;
 }
 
+export interface LocalTripPlan {
+  days: number;
+  missingSummaries: number;
+  daySummaryCalls: number;
+  willWriteNarrative: boolean;
+  modelCalls: number;
+}
+
 export function startTrip(body: TripRequest): Promise<JobRecord> {
   return post<JobRecord>("/jobs/trip", body);
+}
+
+export function planLocalTrip(
+  sourceId: string,
+  body: Pick<TripRequest, "startDate" | "endDate" | "allowMissingSummaries">,
+): Promise<LocalTripPlan> {
+  return post<LocalTripPlan>("/jobs/local-trip/plan", { ...body, sourceId });
+}
+
+export function startLocalTrip(
+  sourceId: string,
+  body: TripRequest & { confirmExternalAi: true },
+): Promise<JobRecord> {
+  return post<JobRecord>("/jobs/local-trip", { ...body, sourceId });
 }
 
 /** Renames a trip; its id, and so its links and pins, stay. */
 export function renameTrip(id: string, name: string): Promise<{ ok: boolean }> {
   return post<{ ok: boolean }>(`/trips/${encodeURIComponent(id)}/rename`, { name });
+}
+
+export function renameLocalTrip(sourceId: string, id: string, name: string): Promise<{ ok: boolean }> {
+  return post<{ ok: boolean }>(`/trips/local/${encodeURIComponent(id)}/rename`, { sourceId, name });
 }
 
 /** A trip proposed from where the nights were spent — see pipeline jobs/tripSuggest.ts. */
@@ -989,9 +1147,22 @@ export function defineTrip(startDate: string, endDate: string, name: string): Pr
   return post<{ id: string; name: string }>("/trips/define", { startDate, endDate, name });
 }
 
+export function defineLocalTrip(
+  sourceId: string,
+  startDate: string,
+  endDate: string,
+  name: string,
+): Promise<{ id: string; name: string }> {
+  return post<{ id: string; name: string }>("/trips/local/define", { sourceId, startDate, endDate, name });
+}
+
 /** Deletes a trip's range and narrative; its days return to their months, no photo is touched. */
 export function deleteTrip(id: string): Promise<{ ok: boolean }> {
   return post<{ ok: boolean }>(`/trips/${encodeURIComponent(id)}/delete`, {});
+}
+
+export function deleteLocalTrip(sourceId: string, id: string): Promise<{ ok: boolean }> {
+  return post<{ ok: boolean }>(`/trips/local/${encodeURIComponent(id)}/delete`, { sourceId });
 }
 
 /**
@@ -1006,6 +1177,14 @@ export function editTrip(
   patch: { narrative?: string | null; name?: string | null; lang?: string | null },
 ): Promise<{ ok: boolean }> {
   return post<{ ok: boolean }>(`/trips/${encodeURIComponent(id)}/edit`, patch);
+}
+
+export function editLocalTrip(
+  sourceId: string,
+  id: string,
+  patch: { narrative?: string | null; name?: string | null; lang?: string | null },
+): Promise<{ ok: boolean }> {
+  return post<{ ok: boolean }>(`/trips/local/${encodeURIComponent(id)}/edit`, { ...patch, sourceId });
 }
 
 /** The narrative model run itself, for a trip whose story should be written again. */

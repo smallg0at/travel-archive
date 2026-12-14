@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerSource } from "../src/localSources.js";
 import { saveLocalIndex, saveLocalSearchIndex, saveLocalShard, saveLocalTranslations } from "../src/localArchiveStore.js";
 import { archiveRoutes } from "../src/server/routes/archive.js";
 import type { RouteContext } from "../src/server/routes/context.js";
@@ -40,14 +41,21 @@ function routes(): Route[] {
 }
 
 async function call(path: string, remoteAddress: string) {
+  const pathname = new URL(path, "http://localhost").pathname;
   const all = routes();
-  const entry = all.find(([pattern, method]) => method === "GET" && pattern.test(path));
+  const entry = all.find(([pattern, method]) => method === "GET" && pattern.test(pathname));
   if (!entry) throw new Error(`No route for GET ${path}`);
   const [pattern, , handler] = entry;
   const req = { url: path, method: "GET", headers: {}, socket: { remoteAddress } } as unknown as IncomingMessage;
   const result = response();
-  await handler(req, result.res, pattern.exec(path)?.slice(1) ?? [], {} as RouteContext);
+  await handler(req, result.res, pattern.exec(pathname)?.slice(1) ?? [], {} as RouteContext);
   return { status: result.status(), body: result.body(), headers: result };
+}
+
+async function registerTestSource(sourceId: string): Promise<void> {
+  const root = join(home, "volumes", sourceId);
+  await mkdir(root, { recursive: true });
+  await registerSource({ volumeRoot: root, relativeDir: "", label: sourceId, sourceId });
 }
 
 afterEach(async () => {
@@ -61,14 +69,15 @@ describe("local archive read routes", () => {
   it("serves local archive data to the owner and hides every local endpoint from LAN readers", async () => {
     home = await mkdtemp(join(tmpdir(), "local-archive-routes-"));
     process.env.ARCHIVE_HOME = home;
-    await saveLocalIndex({
+    await registerTestSource("source-a");
+    await saveLocalIndex("source-a", {
       schemaVersion: 14,
       generatedAt: new Date().toISOString(),
       months: [],
       sections: [],
     });
-    await saveLocalShard({ month: "2025-04", generatedAt: "", photos: {} });
-    await saveLocalSearchIndex({
+    await saveLocalShard("source-a", { month: "2025-04", generatedAt: "", photos: {} });
+    await saveLocalSearchIndex("source-a", {
       schemaVersion: 2,
       builtAt: new Date().toISOString(),
       idPrefix: "",
@@ -77,7 +86,11 @@ describe("local archive read routes", () => {
       trips: [],
     });
 
-    for (const path of ["/archive/local/index", "/archive/local/search", "/archive/local/shard/2025-04"]) {
+    for (const path of [
+      "/archive/local/index?source=local:source-a",
+      "/archive/local/search?source=local:source-a",
+      "/archive/local/shard/2025-04?source=local:source-a",
+    ]) {
       const owner = await call(path, LOCAL);
       expect(owner.status, path).toBe(200);
       expect(JSON.parse(owner.body)).toBeTruthy();
@@ -206,7 +219,8 @@ describe("local archive read routes", () => {
       join(cloudI18nDir, "2025-04.json"),
       JSON.stringify({ lang: "zh-Hans", sourceLang: "en", generatedAt: "", entries: { cloudCaption: { t: "云端说明", via: "mt" } } }),
     );
-    await saveLocalIndex({
+    await registerTestSource("source-a");
+    await saveLocalIndex("source-a", {
       schemaVersion: 14,
       generatedAt: "",
       months: [{ month: "2025-04", label: "April 2025", photoCount: 1, representativeCount: 1, analyzedCount: 1, coverPhotoId: localPhoto.id }],
@@ -222,8 +236,8 @@ describe("local archive read routes", () => {
         narrativeGeneratedAt: null,
       }],
     });
-    await saveLocalShard({ month: "2025-04", generatedAt: "", photos: { [localPhoto.id]: localPhoto as never } });
-    await saveLocalSearchIndex({
+    await saveLocalShard("source-a", { month: "2025-04", generatedAt: "", photos: { [localPhoto.id]: localPhoto as never } });
+    await saveLocalSearchIndex("source-a", {
       schemaVersion: 2,
       builtAt: "",
       idPrefix: "",
@@ -231,7 +245,7 @@ describe("local archive read routes", () => {
       days: [[date, "Local day"]],
       trips: [],
     });
-    await saveLocalTranslations("zh-Hans", "index", {
+    await saveLocalTranslations("source-a", "zh-Hans", "index", {
       lang: "zh-Hans",
       sourceLang: "en",
       generatedAt: "",
@@ -240,7 +254,7 @@ describe("local archive read routes", () => {
       owner: {},
       tripOwner: {},
     });
-    await saveLocalTranslations("zh-Hans", "2025-04", {
+    await saveLocalTranslations("source-a", "zh-Hans", "2025-04", {
       lang: "zh-Hans",
       sourceLang: "en",
       generatedAt: "",
@@ -257,9 +271,9 @@ describe("local archive read routes", () => {
     expect(index.headers.header("cache-control")).toBe("no-store");
     const mergedIndex = JSON.parse(index.body);
     expect(mergedIndex.months[0].photoCount).toBe(2);
-    expect(mergedIndex.sections[0].days[0].sourceGroups.map((group: { kind: string; summary: string }) => [group.kind, group.summary])).toEqual([
-      ["onedrive", "Cloud day"],
-      ["local", "Local day"],
+    expect(mergedIndex.sections[0].days[0].sourceGroups.map((group: { kind: string; sourceId?: string; summary: string }) => [group.kind, group.sourceId ?? null, group.summary])).toEqual([
+      ["onedrive", null, "Cloud day"],
+      ["local", "source-a", "Local day"],
     ]);
 
     const shard = await call("/archive/local/view/shard/2025-04", LOCAL);
@@ -277,7 +291,7 @@ describe("local archive read routes", () => {
     expect(i18n.headers.header("cache-control")).toBe("no-store");
     expect(JSON.parse(i18n.body)).toMatchObject({
       onedrive: { entries: { cloud: { t: "云端" } } },
-      local: { entries: { local: { t: "本地" } } },
+      locals: { "source-a": { entries: { local: { t: "本地" } } } },
     });
 
     const i18nShard = await call("/archive/local/view/i18n/zh-Hans/shard/2025-04", LOCAL);
@@ -285,7 +299,7 @@ describe("local archive read routes", () => {
     expect(i18nShard.headers.header("cache-control")).toBe("no-store");
     expect(JSON.parse(i18nShard.body)).toMatchObject({
       onedrive: { entries: { cloudCaption: { t: "云端说明" } } },
-      local: { entries: { localCaption: { t: "本地说明" } } },
+      locals: { "source-a": { entries: { localCaption: { t: "本地说明" } } } },
     });
 
     for (const path of [
@@ -302,19 +316,20 @@ describe("local archive read routes", () => {
     expect(await readFile(join(data, "search.json"), "utf-8")).toBe(cloudSearchBefore);
     expect(await readFile(join(data, "i18n", "zh-Hans", "index.json"), "utf-8")).toBe(cloudI18nIndexBefore);
     expect(await readFile(join(cloudI18nDir, "2025-04.json"), "utf-8")).toBe(cloudI18nShardBefore);
-    expect(existsSync(join(data, "local", "index.json"))).toBe(true);
+    expect(existsSync(join(data, "local", "sources", "source-a", "index.json"))).toBe(true);
   });
 
   it("includes a physical local shard even when the local index omits its month", async () => {
     home = await mkdtemp(join(tmpdir(), "local-shard-index-gap-"));
     process.env.ARCHIVE_HOME = home;
+    await registerTestSource("source-a");
     const data = join(home, "data");
     const photosDir = join(data, "photos");
     await mkdir(photosDir, { recursive: true });
     await writeFile(join(photosDir, "2025-04.json"), JSON.stringify({ month: "2025-04", generatedAt: "", photos: {} }));
-    await saveLocalIndex({ schemaVersion: 14, generatedAt: "", months: [], sections: [] });
+    await saveLocalIndex("source-a", { schemaVersion: 14, generatedAt: "", months: [], sections: [] });
     const id = "local:source-a:orphan";
-    await saveLocalShard({
+    await saveLocalShard("source-a", {
       month: "2025-04",
       generatedAt: "",
       photos: {
@@ -338,14 +353,15 @@ describe("local archive read routes", () => {
     home = await mkdtemp(join(tmpdir(), "local-index-corrupt-"));
     process.env.ARCHIVE_HOME = home;
     const data = join(home, "data");
-    await mkdir(join(data, "local"), { recursive: true });
+    await registerTestSource("source-a");
+    await mkdir(join(data, "local", "sources", "source-a"), { recursive: true });
     await writeFile(join(data, "index.json"), JSON.stringify({
       schemaVersion: 14,
       generatedAt: "",
       months: [{ month: "2025-04", label: "April 2025", photoCount: 1, representativeCount: 1, analyzedCount: 0, coverPhotoId: null }],
       sections: [],
     }));
-    await writeFile(join(data, "local", "index.json"), "{bad json");
+    await writeFile(join(data, "local", "sources", "source-a", "index.json"), "{bad json");
 
     const result = await call("/archive/local/view/index", LOCAL);
     expect(result.status).toBe(200);

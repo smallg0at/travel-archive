@@ -13,14 +13,15 @@ export interface LocalHomeIndexResult {
 }
 
 /** Builds `data/local/home.json` from local shards only. */
-export async function buildLocalHomeIndex(onProgress?: ProgressFn): Promise<LocalHomeIndexResult> {
+export async function buildLocalHomeIndex(sourceId: string, onProgress?: ProgressFn): Promise<LocalHomeIndexResult> {
   onProgress?.({ phase: "saving", message: "Building the local map index..." });
-  const index = await loadLocalIndex();
+  const index = await loadLocalIndex(sourceId);
   const shards = new Map<string, PhotoShard>();
-  for (const month of index.months) shards.set(month.month, await loadLocalShard(month.month));
+  for (const month of index.months) shards.set(month.month, await loadLocalShard(sourceId, month.month));
 
-  const file = deriveHomeIndexData(shards, findExcursions(index, shards));
-  const bytes = await saveLocalHomeIndex(file);
+  const excursions = findExcursions(index, shards).map((excursion) => ({ ...excursion, sourceId }));
+  const file = deriveHomeIndexData(shards, excursions);
+  const bytes = await saveLocalHomeIndex(sourceId, file);
   onProgress?.({
     message: `Local map index: ${file.places.length} place(s) in ${file.totals.countries} countr${file.totals.countries === 1 ? "y" : "ies"}, ${file.totals.placed} photo(s) placed, ${(file.excursions?.length ?? 0)} day(s) out.`,
   });

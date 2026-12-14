@@ -221,7 +221,7 @@ export async function editDay(date: string, patch: DayPatch): Promise<DayEditRes
 }
 
 /** Applies an original-language edit to the local partition only. */
-export async function editLocalDay(date: string, patch: DayPatch): Promise<DayEditResult> {
+export async function editLocalDay(sourceId: string, date: string, patch: DayPatch): Promise<DayEditResult> {
   validateDayPatch(patch);
   const lang = patch.lang ?? null;
   if (lang !== null) {
@@ -229,7 +229,7 @@ export async function editLocalDay(date: string, patch: DayPatch): Promise<DayEd
   }
 
   return withArchiveLock("edit local day", async () => {
-    const index = await loadLocalIndex();
+    const index = await loadLocalIndex(sourceId);
     const day = index.sections.flatMap((section) => section.days).find((entry) => entry.date === date);
     if (!day) throw new Error(`No local day ${date}. Run local organize for it first.`);
 
@@ -249,7 +249,7 @@ export async function editLocalDay(date: string, patch: DayPatch): Promise<DayEd
     const touchesText = patch.summary !== undefined || (patch.stops?.length ?? 0) > 0;
     let edits: DayEdits | null = day.edits ?? null;
     if (touchesText && lang) {
-      const file = await loadLocalTranslations(lang, "index");
+      const file = await loadLocalTranslations(sourceId, lang, "index");
       file.owner ??= {};
       const next = copyEdits(file.owner[date]);
       if (patch.summary !== undefined) {
@@ -260,7 +260,7 @@ export async function editLocalDay(date: string, patch: DayPatch): Promise<DayEd
       edits = prune(next);
       if (edits) file.owner[date] = edits;
       else delete file.owner[date];
-      await saveLocalTranslations(lang, "index", file);
+      await saveLocalTranslations(sourceId, lang, "index", file);
     } else if (touchesText) {
       const next = copyEdits(day.edits);
       if (patch.summary !== undefined) {
@@ -282,8 +282,8 @@ export async function editLocalDay(date: string, patch: DayPatch): Promise<DayEd
     }
 
     if (indexChanged) {
-      await saveLocalIndex(index);
-      await buildLocalSearchIndex(() => {});
+      await saveLocalIndex(sourceId, index);
+      await buildLocalSearchIndex(sourceId, () => {});
     }
     return {
       date,

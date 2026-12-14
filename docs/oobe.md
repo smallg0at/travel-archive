@@ -432,8 +432,11 @@ The chrome disappears; the scan is the whole page.
   next launch lands here rather than at page 1 (`never-scanned` still true,
   `signedIn` held).
 - Completion states the result in the archive's own terms:
-  **32,750 张照片 · 124 个月** → `[ 打开档案 ]`, after which `never-scanned`
-  is false and the wizard never returns.
+  **32,750 张照片 · 124 个月**. The first-run path can then optionally register
+  a local folder before `[ 打开档案 ]`; an existing archive gets the same option
+  after its metadata sync finishes.
+- Local registration writes a marker and source registry entry only. It never
+  scans the selected folder; start a local scan later from Settings.
 - Failure keeps the page with the job's short error and `[ 重试 ]`; the full
   log stays where job logs live.
 

@@ -1,6 +1,7 @@
 import type { DayRecord, PhotoRecord, TripRecord } from "@travel-archive/shared";
 import { icon } from "./icons";
 import { loc } from "./contentLang";
+import { sourceKeyForTripId } from "./contentLang";
 import { ui } from "./i18n";
 
 /**
@@ -1437,7 +1438,7 @@ export async function renderTripMap(
 
   root.replaceChildren();
   drawPlaceMap(root, basemap, cities, {
-    label: ui.map.label(loc(trip.name)),
+    label: ui.map.label(loc(trip.name, sourceKeyForTripId(trip.id))),
     route: routeKeys,
     onPick: (i) => {
       const anchor = cities[i].anchor;

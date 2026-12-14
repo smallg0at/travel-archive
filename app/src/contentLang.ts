@@ -2,6 +2,7 @@ import type { DayRecord, TranslationFile, TripRecord } from "@travel-archive/sha
 import { applyEdits, textKey } from "@travel-archive/shared";
 import { CONTENT_LANG_KEY, markLanguageSource, rememberPref } from "./prefs";
 import { registerLanguageApplier } from "./language";
+import { currentArchiveSourceKey } from "./archiveSource";
 
 /**
  * The reader's language — one setting for both the archive's own text
@@ -156,35 +157,74 @@ export function setContentLanguage(lang: ContentLang): void {
   location.reload();
 }
 
-let indexFile: TranslationFile | null = null;
+const indexFiles = new Map<string, TranslationFile | null>();
 const monthFiles = new Map<string, TranslationFile>();
+let allSourceKeys = ["onedrive"];
+
+function monthKey(sourceKey: string, month: string): string {
+  return `${sourceKey}\u0000${month}`;
+}
+
+function indexFor(sourceKey: string): TranslationFile | null {
+  return indexFiles.get(sourceKey) ?? null;
+}
+
+function selectedSourceKeys(): string[] {
+  const selected = currentArchiveSourceKey();
+  return selected === "all" ? allSourceKeys : [selected];
+}
 
 export function useIndexTranslations(file: TranslationFile | null): void {
-  indexFile = file;
-  monthFiles.clear();
+  const sourceKey = currentArchiveSourceKey();
+  indexFiles.set(sourceKey, file);
+  for (const key of monthFiles.keys()) if (key.startsWith(`${sourceKey}\u0000`)) monthFiles.delete(key);
+  if (sourceKey !== "all") allSourceKeys = [sourceKey];
+}
+
+/** Installs sidecars for an All view without merging owner edits between sources. */
+export function useAllSourceIndexTranslations(
+  onedrive: TranslationFile | null,
+  locals: Record<string, TranslationFile>,
+): void {
+  allSourceKeys = ["onedrive", ...Object.keys(locals).map((sourceId) => `local:${sourceId}`)];
+  indexFiles.set("onedrive", onedrive);
+  for (const [sourceId, file] of Object.entries(locals)) indexFiles.set(`local:${sourceId}`, file);
+  indexFiles.set("all", null);
+  for (const key of monthFiles.keys()) if (allSourceKeys.some((source) => key.startsWith(`${source}\u0000`))) monthFiles.delete(key);
 }
 
 export function useMonthTranslations(month: string, file: TranslationFile | null): void {
-  if (file) monthFiles.set(month, file);
-  else monthFiles.delete(month);
+  useSourceMonthTranslations(currentArchiveSourceKey(), month, file);
+}
+
+export function useSourceMonthTranslations(sourceKey: string, month: string, file: TranslationFile | null): void {
+  const key = monthKey(sourceKey, month);
+  if (file) monthFiles.set(key, file);
+  else monthFiles.delete(key);
 }
 
 /** Months that have a caption file in the current language. */
 export function translatedMonths(): string[] {
-  return indexFile?.parts ?? [];
+  return [...new Set(selectedSourceKeys().flatMap((sourceKey) => indexFor(sourceKey)?.parts ?? []))];
 }
 
 /** The text in the reader's language, or as written when there is no entry. */
-export function loc(text: string): string;
-export function loc(text: string | null): string | null;
-export function loc(text: string | null): string | null {
+export function loc(text: string, sourceKey?: string): string;
+export function loc(text: string | null, sourceKey?: string): string | null;
+export function loc(text: string | null, sourceKey?: string): string | null {
   if (current === "en" || !text) return text;
   const key = textKey(text);
-  const hit = indexFile?.entries[key];
-  if (hit) return hit.t;
-  for (const file of monthFiles.values()) {
-    const entry = file.entries[key];
-    if (entry) return entry.t;
+  const keys = sourceKey ? [sourceKey] : selectedSourceKeys();
+  for (const selected of keys) {
+    const hit = indexFor(selected)?.entries[key];
+    if (hit) return hit.t;
+    for (const fileKey of [`${selected}\u0000`]) {
+      for (const [monthFileKey, file] of monthFiles) {
+        if (!monthFileKey.startsWith(fileKey)) continue;
+        const entry = file.entries[key];
+        if (entry) return entry.t;
+      }
+    }
   }
   return text;
 }
@@ -198,10 +238,11 @@ export function loc(text: string | null): string | null {
  * day re-clusters. A copy: the record in the cache stays the original, which
  * is what the next render and the English view read. In English, the day as is.
  */
-export function locDay(day: DayRecord): DayRecord {
+export function locDay(day: DayRecord, sourceKey = currentArchiveSourceKey()): DayRecord {
   if (current === "en") return day;
-  const segments = day.segments.map((s) => ({ ...s, title: loc(s.title), summary: loc(s.summary) }));
-  const shown = applyEdits(loc(day.summary), segments, indexFile?.owner?.[day.date]);
+  const translations = indexFor(sourceKey);
+  const segments = day.segments.map((s) => ({ ...s, title: loc(s.title, sourceKey), summary: loc(s.summary, sourceKey) }));
+  const shown = applyEdits(loc(day.summary, sourceKey), segments, translations?.owner?.[day.date]);
   return { ...day, summary: shown.summary, segments: shown.segments };
 }
 
@@ -215,13 +256,18 @@ export function locDay(day: DayRecord): DayRecord {
  * `TripRecord.edits` the original's, so an edit made while reading Chinese does
  * not overwrite the English one and vice versa.
  */
-export function locTrip(trip: TripRecord): TripRecord {
+export function locTrip(trip: TripRecord, sourceKey?: string): TripRecord {
   if (current === "en") return trip;
-  const edits = indexFile?.tripOwner?.[trip.id];
+  const inferredSource = sourceKey ?? sourceKeyForTripId(trip.id);
+  const index = indexFor(inferredSource);
+  const tripId = trip.id.startsWith("local:")
+    ? trip.id.split(":").slice(2).join(":")
+    : trip.id;
+  const edits = index?.tripOwner?.[tripId];
   return {
     ...trip,
-    name: edits?.name || loc(trip.name),
-    narrative: edits?.narrative || loc(trip.narrative),
+    name: edits?.name || loc(trip.name, inferredSource),
+    narrative: edits?.narrative || loc(trip.narrative, inferredSource),
   };
 }
 
@@ -236,9 +282,33 @@ export function locTrip(trip: TripRecord): TripRecord {
  * phone's page and the desktop's title-bar bar — do it through this, so the two
  * cannot drift apart on what counts as a match.
  */
-export function localizedDayText(day: DayRecord): string {
-  const segments = (day.segments ?? []).flatMap((seg) => [loc(seg.title), loc(seg.summary)]);
-  return [loc(day.summary), loc(day.place), day.note, ...segments].filter(Boolean).join(" ").toLowerCase();
+export function sourceKeyForTripId(id: string): string {
+  const composite = /^local:([^:]+):/.exec(id);
+  if (composite) return `local:${composite[1]}`;
+  const selected = currentArchiveSourceKey();
+  return selected.startsWith("local:") ? selected : "onedrive";
+}
+
+export function localizedDayText(day: DayRecord, sourceKey?: string): string {
+  if (day.sourceGroups && !sourceKey) {
+    return day.sourceGroups
+      .map((group) => {
+        const key = group.kind === "local" ? `local:${group.sourceId}` : "onedrive";
+        const grouped: DayRecord = {
+          ...day,
+          place: group.place,
+          summary: group.summary,
+          note: group.note ?? null,
+          segments: group.segments,
+          sourceGroups: undefined,
+        };
+        return localizedDayText(grouped, key);
+      })
+      .join(" ");
+  }
+  const key = sourceKey ?? currentArchiveSourceKey();
+  const segments = (day.segments ?? []).flatMap((seg) => [loc(seg.title, key), loc(seg.summary, key)]);
+  return [loc(day.summary, key), loc(day.place, key), day.note, ...segments].filter(Boolean).join(" ").toLowerCase();
 }
 
 /** `label` from the caller, which may import `i18n/` where this module may not. */
