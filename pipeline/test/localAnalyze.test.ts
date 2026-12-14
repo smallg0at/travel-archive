@@ -308,4 +308,40 @@ describe("local analyze", () => {
     expect(photos.every((photo) => photo.analyzedAt && /^Batch [12]-\d$/.test(photo.caption ?? ""))).toBe(true);
     expect(new Set(photos.map((photo) => photo.caption)).size).toBe(4);
   });
+
+  it("aborts the in-flight caption request and finishes promptly when cancelled", async () => {
+    const { source } = await prepareArchive();
+    const controller = new AbortController();
+    let receivedSignal: AbortSignal | undefined;
+    let started = 0;
+    const startedAt = Date.now();
+    const result = await runLocalAnalyze(
+      { sourceId: source.sourceId },
+      () => {},
+      controller.signal,
+      {
+        provider: {
+          async captionPhoto() {
+            throw new Error("single path must not run");
+          },
+          async captionPhotos(_inputs, signal) {
+            started++;
+            receivedSignal = signal;
+            setTimeout(() => controller.abort(), 25);
+            return new Promise((_resolve, reject) => {
+              signal?.addEventListener("abort", () => reject(new Error("aborted by user")), { once: true });
+            });
+          },
+          batchSize: 6,
+        },
+        assertGazetteerReady: async () => {},
+        concurrency: 2,
+      },
+    );
+    expect(started).toBe(1);
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(result.analyzed).toBe(0);
+    expect(result.failed).toBe(0);
+    expect(Date.now() - startedAt).toBeLessThan(1000);
+  });
 });

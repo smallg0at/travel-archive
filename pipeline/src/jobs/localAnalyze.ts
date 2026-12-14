@@ -331,12 +331,16 @@ export async function runLocalAnalyze(
         for (const entry of settled) {
           let caption: CaptionResult;
           try {
-            caption = await provider.captionPhoto({
-              imageBase64: entry.bytes.toString("base64"),
-              mediaType: "image/jpeg",
-              context: entry.context,
-            } satisfies CaptionPhotoInput);
+            caption = await provider.captionPhoto(
+              {
+                imageBase64: entry.bytes.toString("base64"),
+                mediaType: "image/jpeg",
+                context: entry.context,
+              } satisfies CaptionPhotoInput,
+              signal,
+            );
           } catch (error) {
+            if (signal?.aborted) return;
             result.failed++;
             onProgress({ message: `failed ${entry.current.fileName}: ${(error as Error).message}` });
             continue;
@@ -354,8 +358,10 @@ export async function runLocalAnalyze(
             mediaType: "image/jpeg" as const,
             context: entry.context,
           })),
+          signal,
         );
       } catch (error) {
+        if (signal?.aborted) return;
         result.failed += settled.length;
         onProgress({ message: `batch failed (${settled.length}): ${(error as Error).message}` });
         return;

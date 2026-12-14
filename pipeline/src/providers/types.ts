@@ -221,7 +221,7 @@ export interface TranslateResult {
  * AI_PROVIDER env var.
  */
 export interface AiProvider {
-  captionPhoto(input: CaptionPhotoInput): Promise<CaptionResult>;
+  captionPhoto(input: CaptionPhotoInput, signal?: AbortSignal): Promise<CaptionResult>;
   /**
    * Optional: caption several photos in **one** request, returning results in
    * input order. A provider that can do it (DeepSeek) gets a large cut in
@@ -229,7 +229,7 @@ export interface AiProvider {
    * contract for one-off use. Callers must tolerate a shorter return — a result
    * the model omitted is left for the next run.
    */
-  captionPhotos?(inputs: CaptionPhotoInput[]): Promise<CaptionResult[]>;
+  captionPhotos?(inputs: CaptionPhotoInput[], signal?: AbortSignal): Promise<CaptionResult[]>;
   /** Optional: how many `captionPhotos` wants per call. Ignored when absent. */
   batchSize?: number;
   summarizeDay(input: SummarizeDayInput): Promise<DaySummaryResult>;

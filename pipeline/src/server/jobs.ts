@@ -244,14 +244,20 @@ export function start<R extends object>(opts: StartOptions<R>): JobRecord {
       record.result = result as unknown as Record<string, number>;
       record.status = job.controller.signal.aborted ? "cancelled" : "done";
     } catch (err) {
-      record.status = "failed";
-      // The reader sees `record.error` in the app's day editor and activity
-      // list, so it holds the short message (`Graph API 401 Unauthorized — …`).
-      // The full request — URL and response body — goes to the log, which is
-      // where it is worth reading.
-      record.error = (err as Error).message;
-      record.log.push(`error: ${record.error}`);
-      if (err instanceof GraphError) record.log.push(`graph: ${err.status} ${err.url} — ${err.body}`);
+      if (job.controller.signal.aborted) {
+        // An aborted in-flight request rejects with AbortError; the reader
+        // asked to stop, so the record is cancelled rather than failed.
+        record.status = "cancelled";
+      } else {
+        record.status = "failed";
+        // The reader sees `record.error` in the app's day editor and activity
+        // list, so it holds the short message (`Graph API 401 Unauthorized — …`).
+        // The full request — URL and response body — goes to the log, which is
+        // where it is worth reading.
+        record.error = (err as Error).message;
+        record.log.push(`error: ${record.error}`);
+        if (err instanceof GraphError) record.log.push(`graph: ${err.status} ${err.url} — ${err.body}`);
+      }
     } finally {
       record.finishedAt = new Date().toISOString();
       // This emit carries the terminal status, which is what tells each SSE

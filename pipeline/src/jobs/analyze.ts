@@ -495,7 +495,13 @@ export async function runAnalyze(
 
       if (!provider.captionPhotos) {
         await pooled(settled, env.analyzeConcurrency, async (s) => {
-          await applyCaption(s, await provider.captionPhoto({ imageBase64: s.image.toString("base64"), mediaType: mediaTypeFor(s.record.fileName), context: s.context }));
+          await applyCaption(
+            s,
+            await provider.captionPhoto(
+              { imageBase64: s.image.toString("base64"), mediaType: mediaTypeFor(s.record.fileName), context: s.context },
+              signal,
+            ),
+          );
         });
         return;
       }
@@ -504,8 +510,10 @@ export async function runAnalyze(
       try {
         captions = await provider.captionPhotos(
           settled.map((s) => ({ imageBase64: s.image.toString("base64"), mediaType: mediaTypeFor(s.record.fileName), context: s.context })),
+          signal,
         );
       } catch (err) {
+        if (signal?.aborted) return;
         result.failed += settled.length;
         onProgress({ message: `batch failed (${settled.length}): ${(err as Error).message}` });
         return;

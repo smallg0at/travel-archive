@@ -62,7 +62,23 @@ const MAX_OUTPUT = {
  */
 const BATCH_SIZE = 6;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(() => r(), ms));
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return sleep(ms);
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Aborted"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 interface ImagePart {
   type: "image_url";
@@ -133,7 +149,7 @@ export interface OpenAiCompatConfig {
 async function chat(
   cfg: OpenAiCompatConfig,
   messages: ChatMessage[],
-  opts: { maxTokens: number },
+  opts: { maxTokens: number; signal?: AbortSignal },
 ): Promise<{ text: string; usage: CallUsage }> {
   if (!cfg.apiKey) {
     throw new Error(`${cfg.label}: no API key — add one in Settings, or set the matching *_API_KEY in pipeline/.env`);
@@ -169,10 +185,12 @@ async function chat(
           "Accept-Encoding": "gzip",
         },
         body: JSON.stringify(payload),
+        signal: opts.signal,
       });
     } catch (err) {
+      if (opts.signal?.aborted) throw err;
       if (attempt < MAX_ATTEMPTS && RETRYABLE.test(String(err))) {
-        await sleep(backoffMs(attempt, null));
+        await sleepAbortable(backoffMs(attempt, null), opts.signal);
         continue;
       }
       throw err;
@@ -181,7 +199,7 @@ async function chat(
     if (!res.ok) {
       const body = await res.text();
       if (attempt < MAX_ATTEMPTS && (res.status === 429 || res.status >= 500)) {
-        await sleep(backoffMs(attempt, res.headers.get("retry-after")));
+        await sleepAbortable(backoffMs(attempt, res.headers.get("retry-after")), opts.signal);
         continue;
       }
       throw new Error(`${cfg.label} ${res.status}: ${body.slice(0, 300)}`);
@@ -197,7 +215,7 @@ async function chat(
     // 5xx rather than throwing.
     if (!text) {
       if (attempt < MAX_ATTEMPTS) {
-        await sleep(backoffMs(attempt, null));
+        await sleepAbortable(backoffMs(attempt, null), opts.signal);
         continue;
       }
       throw new Error(`${cfg.label} returned an empty message`);
@@ -291,7 +309,7 @@ function closeTruncated(text: string): string {
   return trimmed + depth.reverse().map((d) => (d === "{" ? "}" : "]")).join("");
 }
 
-async function captionPhoto(cfg: OpenAiCompatConfig, input: CaptionPhotoInput): Promise<CaptionResult> {
+async function captionPhoto(cfg: OpenAiCompatConfig, input: CaptionPhotoInput, signal?: AbortSignal): Promise<CaptionResult> {
   const { text, usage } = await chat(
     cfg,
     [
@@ -303,7 +321,7 @@ async function captionPhoto(cfg: OpenAiCompatConfig, input: CaptionPhotoInput): 
         ],
       },
     ],
-    { maxTokens: MAX_OUTPUT.captionOne },
+    { maxTokens: MAX_OUTPUT.captionOne, signal },
   );
   return { ...toCaption(looseJson(text)), usage };
 }
@@ -313,9 +331,9 @@ async function captionPhoto(cfg: OpenAiCompatConfig, input: CaptionPhotoInput): 
  * asked for a `results` array in the same order; per-image context, where it
  * exists, is listed by number before the images so it lines up.
  */
-async function captionPhotos(cfg: OpenAiCompatConfig, inputs: CaptionPhotoInput[]): Promise<CaptionResult[]> {
+async function captionPhotos(cfg: OpenAiCompatConfig, inputs: CaptionPhotoInput[], signal?: AbortSignal): Promise<CaptionResult[]> {
   if (inputs.length === 0) return [];
-  if (inputs.length === 1) return [await captionPhoto(cfg, inputs[0])];
+  if (inputs.length === 1) return [await captionPhoto(cfg, inputs[0], signal)];
 
   const contexts = inputs
     .map((input, i) => {
@@ -349,14 +367,15 @@ async function captionPhotos(cfg: OpenAiCompatConfig, inputs: CaptionPhotoInput[
   let parsed: { results?: unknown[] };
   let batchUsage: CallUsage | undefined;
   try {
-    const { text, usage } = await chat(cfg, [{ role: "user", content }], { maxTokens: MAX_OUTPUT.captionBatch });
+    const { text, usage } = await chat(cfg, [{ role: "user", content }], { maxTokens: MAX_OUTPUT.captionBatch, signal });
     batchUsage = usage;
     parsed = looseJson(text) as { results?: unknown[] };
     if (!Array.isArray(parsed.results) || parsed.results.length === 0) throw new Error("no results array");
   } catch (err) {
+    if (signal?.aborted) throw err;
     console.warn(`  batch of ${inputs.length} did not parse (${(err as Error).message}); retrying one at a time`);
     const singles: CaptionResult[] = [];
-    for (const input of inputs) singles.push(await captionPhoto(cfg, input));
+    for (const input of inputs) singles.push(await captionPhoto(cfg, input, signal));
     return singles;
   }
   // Charged once, on the first result; the rest carry none, so a caller summing
@@ -440,8 +459,8 @@ async function summarizeTrip(cfg: OpenAiCompatConfig, input: SummarizeTripInput)
  */
 export function createOpenAiCompatProvider(cfg: OpenAiCompatConfig): AiProvider {
   return {
-    captionPhoto: (input) => captionPhoto(cfg, input),
-    captionPhotos: (inputs) => captionPhotos(cfg, inputs),
+    captionPhoto: (input, signal) => captionPhoto(cfg, input, signal),
+    captionPhotos: (inputs, signal) => captionPhotos(cfg, inputs, signal),
     batchSize: BATCH_SIZE,
     summarizeDay: (input) => summarizeDay(cfg, input),
     summarizeTrip: (input) => summarizeTrip(cfg, input),
