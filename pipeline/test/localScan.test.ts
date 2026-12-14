@@ -97,6 +97,28 @@ describe("runLocalScan", () => {
     expect(await readThumb("large", photo.id, 1920)).toBeNull();
   });
 
+  it("does not rewrite an unchanged shard on a second incremental scan", async () => {
+    const home = await tempDir("local-scan-home-");
+    const root = await tempDir("local-scan-source-");
+    process.env.ARCHIVE_HOME = home;
+    await addPhoto(root);
+    const run = () =>
+      runLocalScan(
+        { sourceId: "source-1", label: "fixture source", rootPath: root, mode: "incremental" },
+        () => {},
+      );
+    await run();
+    const first = await loadLocalShard("source-1", "2025-04");
+    const generatedAt = first.generatedAt;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await run();
+    const second = await loadLocalShard("source-1", "2025-04");
+    expect(second.generatedAt).toBe(generatedAt);
+    const photo = Object.values(second.photos)[0];
+    expect(photo.source?.kind).toBe("local");
+    if (photo.source?.kind === "local") expect(photo.source.fileMtimeMs).toBeTypeOf("number");
+  });
+
   it("keeps indexed records when an online source is empty", async () => {
     const home = await tempDir("local-scan-home-");
     const root = await tempDir("local-scan-source-");

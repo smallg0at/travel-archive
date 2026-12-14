@@ -84,6 +84,8 @@ export interface LocalSourceRegistration {
   mirror: boolean;
   /** Last successful file written to the source-side mirror. */
   mirrorLastWriteAt: string | null;
+  /** Last complete host-to-source mirror walk; null until one succeeds. */
+  mirrorBackfilledAt: string | null;
   /** Short reason the last mirror write failed; clears on the next success. */
   mirrorLastError: string | null;
 }
@@ -475,6 +477,13 @@ function validateEntry(entry: unknown, index: number): LocalSourceRegistration {
   ) {
     fail("invalid mirrorLastError");
   }
+  if (
+    record.mirrorBackfilledAt !== undefined &&
+    record.mirrorBackfilledAt !== null &&
+    typeof record.mirrorBackfilledAt !== "string"
+  ) {
+    fail("invalid mirrorBackfilledAt");
+  }
 
   return {
     sourceId: sourceId as string,
@@ -486,6 +495,7 @@ function validateEntry(entry: unknown, index: number): LocalSourceRegistration {
     lastFullScanAt: (record.lastFullScanAt as string | null | undefined) ?? null,
     mirror: (record.mirror as boolean | undefined) ?? true,
     mirrorLastWriteAt: (record.mirrorLastWriteAt as string | null | undefined) ?? null,
+    mirrorBackfilledAt: (record.mirrorBackfilledAt as string | null | undefined) ?? null,
     mirrorLastError: (record.mirrorLastError as string | null | undefined) ?? null,
   };
 }
@@ -606,6 +616,7 @@ export function registerSource(input: RegistrationInput, file = defaultRegistryP
       lastFullScanAt: existing?.lastFullScanAt ?? null,
       mirror: existing?.mirror ?? true,
       mirrorLastWriteAt: existing?.mirrorLastWriteAt ?? null,
+      mirrorBackfilledAt: existing?.mirrorBackfilledAt ?? null,
       mirrorLastError: existing?.mirrorLastError ?? null,
     };
     const sources = existing
@@ -693,7 +704,7 @@ export function markFullScan(sourceId: string, at?: string, file = defaultRegist
 /** Persist a short mirror outcome without touching any other source field. */
 export function recordMirrorResult(
   sourceId: string,
-  patch: { mirrorLastWriteAt?: string | null; mirrorLastError?: string | null },
+  patch: { mirrorLastWriteAt?: string | null; mirrorBackfilledAt?: string | null; mirrorLastError?: string | null },
   file = defaultRegistryPath(),
 ): Promise<LocalSourceRegistration | null> {
   return serialised(async () => {
@@ -701,7 +712,11 @@ export function recordMirrorResult(
     const existing = registry.sources.find((entry) => entry.sourceId === sourceId);
     if (!existing) return null;
     const updated: LocalSourceRegistration = { ...existing, ...patch };
-    if (updated.mirrorLastWriteAt === existing.mirrorLastWriteAt && updated.mirrorLastError === existing.mirrorLastError) {
+    if (
+      updated.mirrorLastWriteAt === existing.mirrorLastWriteAt &&
+      updated.mirrorBackfilledAt === existing.mirrorBackfilledAt &&
+      updated.mirrorLastError === existing.mirrorLastError
+    ) {
       return existing;
     }
     await writeRegistry(
@@ -726,6 +741,10 @@ export function setSourceMirror(
     const updated: LocalSourceRegistration = {
       ...existing,
       mirror: enabled,
+      // Re-enabling schedules one full backfill on the next scan: files changed
+      // while the switch was off were never written to the source folder.
+      mirrorLastWriteAt: enabled && !existing.mirror ? null : existing.mirrorLastWriteAt,
+      mirrorBackfilledAt: enabled && !existing.mirror ? null : existing.mirrorBackfilledAt,
       mirrorLastError: enabled && !existing.mirror ? null : existing.mirrorLastError,
     };
     await writeRegistry(

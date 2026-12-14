@@ -66,6 +66,14 @@ async function writeMirror(sourceDir: string, segments: readonly string[], body:
   if (!inside(sourceDir, target) || !inside(join(sourceDir, MIRROR_DIR), target)) {
     throw new Error("mirror path leaves mirror root");
   }
+  // Skip the USB write entirely when the mirror is already byte-identical.
+  // Re-writing every shard on each incremental scan would make the card's
+  // random write speed, not the scan, decide how long Settings says it took.
+  try {
+    if ((await readFile(target, "utf-8")) === body) return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
   await writeFileAtomic(target, body);
 }
 
@@ -124,7 +132,7 @@ async function hostJsonFiles(root: string, relativeDir = ""): Promise<string[]> 
  * not rewrite each shard, yet turning the mirror on (or recovering from a
  * read-only card) must still copy the existing host archive to the source.
  */
-export async function mirrorLocalArchive(sourceId: string): Promise<void> {
+export async function mirrorLocalArchive(sourceId: string, options: { force?: boolean } = {}): Promise<void> {
   if (!isSourceId(sourceId)) return;
   let registry;
   try {
@@ -134,6 +142,11 @@ export async function mirrorLocalArchive(sourceId: string): Promise<void> {
   }
   const entry = registry.sources.find((source) => source.sourceId === sourceId);
   if (!entry || entry.mirror === false) return;
+  // Per-file saves already mirror every month that changed. A sync with a
+  // recorded success therefore needs no walk over 188 USB files on each
+  // incremental scan; first enable, recovery from an error, and an explicit
+  // full scan still backfill everything (and skip byte-identical writes).
+  if (!options.force && entry.mirrorBackfilledAt && !entry.mirrorLastError) return;
   try {
     const resolved = await resolveSource(entry, { volumeRoots: [] });
     if (resolved.status !== "online") {
@@ -148,7 +161,8 @@ export async function mirrorLocalArchive(sourceId: string): Promise<void> {
       const body = await readFile(join(hostRoot, ...segments), "utf-8");
       await writeMirror(resolved.absoluteDir, segments, body);
     }
-    await recordMirrorResult(sourceId, { mirrorLastWriteAt: new Date().toISOString(), mirrorLastError: null });
+    const now = new Date().toISOString();
+    await recordMirrorResult(sourceId, { mirrorLastWriteAt: now, mirrorBackfilledAt: now, mirrorLastError: null });
   } catch (error) {
     await recordMirrorResult(sourceId, { mirrorLastError: errorCode(error) }).catch(() => {});
   }

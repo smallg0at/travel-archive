@@ -6,7 +6,7 @@ import { assertGazetteerReady } from "../geocodeOffline.js";
 import { invalidateThumbs } from "../thumbStore.js";
 import { loadLocalIndex, loadLocalShard, saveLocalIndex, saveLocalShard } from "../localArchiveStore.js";
 import { resolveLocalPhotoFile } from "../localMedia.js";
-import { fingerprintBytes, fingerprintFile } from "../localFingerprint.js";
+import { fingerprintBytes, fingerprintVideoLike } from "../localFingerprint.js";
 import { renderCapability, renderImageThumbnail, renderVideoPoster, BOX } from "../localThumb.js";
 import { mayBeAnalyzed } from "../screenshots.js";
 import { assignLocalDuplicates } from "./localScan.js";
@@ -126,10 +126,10 @@ async function prepareImage(photo: PhotoRecord): Promise<LocalImage> {
   if (local.kind !== "file") return { kind: "missing", needsFfmpeg: false };
 
   if (local.mediaKind === "video") {
-    const before = await fingerprintFile(local.path);
+    const before = await fingerprintVideoLike(local.path, photo.source.fingerprint);
     if (before !== photo.source.fingerprint) return { kind: "changed", fingerprint: before };
     const bytes = await renderVideoPoster(local.path, BOX.large);
-    const after = await fingerprintFile(local.path);
+    const after = await fingerprintVideoLike(local.path, photo.source.fingerprint);
     if (after !== before) return { kind: "changed", fingerprint: after };
     if (bytes) return { kind: "ready", bytes };
     return { kind: "missing", needsFfmpeg: !(await renderCapability()).ffmpeg };

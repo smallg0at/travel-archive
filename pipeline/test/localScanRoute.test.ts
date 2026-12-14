@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRegistry, registerSource } from "../src/localSources.js";
@@ -115,6 +115,13 @@ describe("POST /jobs/local-scan", () => {
     const sourceArchive = join(home, "data", "local", "sources", source.sourceId);
     expect(existsSync(join(sourceArchive, "photos", "2025-04.json"))).toBe(false);
 
+    const invalidMode = await call(all, "/jobs/local-scan", LOCAL, {
+      sourceId: source.sourceId,
+      volumeRoots: [volume],
+      mode: "fast",
+    });
+    expect(invalidMode.status).toBe(400);
+
     const denied = await call(all, "/jobs/local-scan", REMOTE, {
       sourceId: source.sourceId,
       volumeRoots: [volume],
@@ -133,6 +140,31 @@ describe("POST /jobs/local-scan", () => {
     expect(finished?.status).toBe("done");
     expect(finished?.result?.indexed).toBe(1);
     expect(existsSync(join(sourceArchive, "photos", "2025-04.json"))).toBe(true);
+    const firstShard = JSON.parse(await readFile(join(sourceArchive, "photos", "2025-04.json"), "utf-8")) as {
+      photos: Record<string, { source?: { fileMtimeMs?: number } }>;
+    };
+    expect(Object.values(firstShard.photos)[0].source?.fileMtimeMs).toBeTypeOf("number");
+
+    // The default HTTP scan is incremental; explicit full mode still works.
+    const incrementalAccepted = await call(all, "/jobs/local-scan", LOCAL, {
+      sourceId: source.sourceId,
+      volumeRoots: [volume],
+      mode: "incremental",
+    });
+    expect(incrementalAccepted.status).toBe(202);
+    const incrementalFinished = await waitForTerminal(JSON.parse(incrementalAccepted.body).id, jobsApi);
+    expect(incrementalFinished?.status).toBe("done");
+    expect(incrementalFinished?.result?.indexed).toBe(1);
+
+    const fullAccepted = await call(all, "/jobs/local-scan", LOCAL, {
+      sourceId: source.sourceId,
+      volumeRoots: [volume],
+      mode: "full",
+    });
+    expect(fullAccepted.status).toBe(202);
+    const fullFinished = await waitForTerminal(JSON.parse(fullAccepted.body).id, jobsApi);
+    expect(fullFinished?.status).toBe("done");
+    expect(fullFinished?.result?.indexed).toBe(1);
     expect(existsSync(join(home, "data", "photos", "2025-04.json"))).toBe(false);
     expect((await readRegistry()).sources[0].lastFullScanAt).toBeTruthy();
 

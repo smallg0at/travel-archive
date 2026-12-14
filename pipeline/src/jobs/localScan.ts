@@ -11,14 +11,17 @@ import {
   saveLocalIndex,
   saveLocalShard,
 } from "../localArchiveStore.js";
-import { scanLocalFiles, type LocalFileScanResult } from "../localFileScan.js";
+import { scanLocalFiles, type LocalFileScanResult, type LocalScanMode } from "../localFileScan.js";
 import { buildLocalHomeIndex } from "./localHomeIndex.js";
+import { mirrorLocalArchive } from "../localMirror.js";
 import type { ProgressFn } from "./analyze.js";
 
 export interface LocalScanSource {
   sourceId: string;
   label: string;
   rootPath: string;
+  /** Defaults to full for direct callers; the HTTP route defaults to incremental. */
+  mode?: LocalScanMode;
   ignore?: (relativePath: string) => boolean;
 }
 
@@ -97,13 +100,18 @@ export async function runLocalScan(
   }
 
   const allowlist = await loadScreenshotAllowlist();
-  onProgress({ phase: "listing", message: `Scanning local source ${source.label}...` });
+  const mode: LocalScanMode = source.mode ?? "full";
+  onProgress({
+    phase: "listing",
+    message: `Scanning local source ${source.label} (${mode === "incremental" ? "incremental: unchanged files are reused by size and modification time" : "full: every file is fingerprinted again"})...`,
+  });
   const scan: LocalFileScanResult = await scanLocalFiles({
     sourceId: source.sourceId,
     rootPath: source.rootPath,
     allowlist,
     ignore: source.ignore,
     priorById,
+    scanMode: mode,
     signal,
     onProgress: ({ done, total, relativePath }) =>
       onProgress({ phase: "listing", done, total, message: `[${done}/${total}] ${relativePath}` }),
@@ -216,6 +224,9 @@ export async function runLocalScan(
     await saveLocalIndex(source.sourceId, nextIndex);
   }
   await buildLocalHomeIndex(source.sourceId, onProgress);
+  // Backfill the source-folder mirror on a full scan, first enable/recovery;
+  // incremental runs changed months are already mirrored by each store save.
+  if (!signal?.aborted) await mirrorLocalArchive(source.sourceId, { force: mode === "full" });
 
   onProgress({
     phase: "done",

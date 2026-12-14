@@ -96,6 +96,12 @@ describe("local source metadata mirror", () => {
     expect(afterWrite.mirrorLastWriteAt).toBeTruthy();
     expect(afterWrite.mirrorLastError).toBeNull();
 
+    // A scan backfill skips files whose mirror copy is already byte-identical.
+    const beforeBackfill = (await stat(join(mirror, "photos", "2025-04.json"))).mtimeMs;
+    const { mirrorLocalArchive } = await import("../src/localMirror.js");
+    await mirrorLocalArchive(source.sourceId);
+    expect((await stat(join(mirror, "photos", "2025-04.json"))).mtimeMs).toBe(beforeBackfill);
+
     // Turning the switch off changes only the registry: no scan, no file rewrite.
     const off = await callMirror(source.sourceId, false);
     expect(off.status).toBe(200);

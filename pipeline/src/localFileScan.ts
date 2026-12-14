@@ -2,7 +2,7 @@ import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { PhotoRecord } from "@travel-archive/shared";
 import { extractExifFile } from "./exif.js";
-import { fingerprintFile } from "./localFingerprint.js";
+import { fingerprintFile, fingerprintVideoFile } from "./localFingerprint.js";
 import { localMediaKind } from "./localMediaTypes.js";
 import { isMirrorPath } from "./localMirror.js";
 import { localPhotoRecord } from "./localRecord.js";
@@ -10,11 +10,18 @@ import { resolveCaptureTime } from "./util.js";
 
 const FILE_READ_CONCURRENCY = 2;
 
+export type LocalScanMode = "incremental" | "full";
+
 export interface LocalFileScanOptions {
   sourceId: string;
   rootPath: string;
   allowlist: string[];
   priorById?: ReadonlyMap<string, PhotoRecord>;
+  /**
+   * Incremental reuses a record when the same path still has the same size and
+   * mtime; full ignores the cache and fingerprints every file again.
+   */
+  scanMode?: LocalScanMode;
   signal?: AbortSignal;
   ignore?: (relativePath: string) => boolean;
   onProgress?: (progress: { done: number; total: number; relativePath: string }) => void;
@@ -126,8 +133,55 @@ async function scanCandidate(
   const actualPath = await realpath(file.absolutePath);
   if (!isInside(root, actualPath)) throw new Error("resolved path leaves the registered source");
 
+  const id = `local:${options.sourceId}:${file.relativePath}`;
+  const prior = options.priorById?.get(id);
+  const priorLocal =
+    prior?.source?.kind === "local" &&
+    prior.source.sourceId === options.sourceId &&
+    prior.source.relativePath === file.relativePath
+      ? prior.source
+      : null;
   const before = await stat(actualPath);
-  const fingerprint = await fingerprintFile(actualPath);
+
+  // Incremental fast path: a stat-only match is enough to reuse the verified
+  // record. Records written before fileMtimeMs existed are seeded once from
+  // size plus the existing fingerprint, so the first incremental scan after
+  // upgrading does not repeat the full camera-card read. A full scan is the
+  // explicit way to verify those legacy records against their bytes again.
+  const mtimeMatches = priorLocal?.fileMtimeMs === before.mtimeMs;
+  const legacySeed = priorLocal?.fileMtimeMs === undefined && prior?.bytes === before.size;
+  if (
+    options.scanMode === "incremental" &&
+    prior &&
+    priorLocal &&
+    !priorLocal.pendingFingerprint &&
+    priorLocal.fingerprint &&
+    prior.bytes === before.size &&
+    (mtimeMatches || legacySeed)
+  ) {
+    // Clone the stored record instead of rebuilding it through
+    // localPhotoRecord: JSON round-tripping drops undefined optional fields,
+    // and rebuilding would reintroduce them as explicit undefined keys, making
+    // every shard look changed and get rewritten on every incremental scan.
+    return {
+      ...prior,
+      source: { ...priorLocal, fileMtimeMs: before.mtimeMs },
+    };
+  }
+
+  let fingerprint: string;
+  if (file.video) {
+    // Keep an existing legacy full-content video fingerprint when it still
+    // matches; new or changed videos switch to the sampled identity.
+    if (priorLocal && !priorLocal.fingerprint.startsWith("video-sha256:")) {
+      const full = await fingerprintFile(actualPath);
+      fingerprint = full === priorLocal.fingerprint ? priorLocal.fingerprint : await fingerprintVideoFile(actualPath);
+    } else {
+      fingerprint = await fingerprintVideoFile(actualPath);
+    }
+  } else {
+    fingerprint = await fingerprintFile(actualPath);
+  }
   const exif = file.video ? { takenAt: null, gps: null } : await extractExifFile(actualPath);
   const dimensions = file.video ? { width: null, height: null } : await imageDimensions(actualPath);
   const after = await stat(actualPath);
@@ -155,9 +209,9 @@ async function scanCandidate(
       bytes: after.size,
       gps: exif.gps,
       video: file.video ? { durationMs: null, width: null, height: null, fourCC: null } : null,
+      fileMtimeMs: after.mtimeMs,
     };
-  const id = `local:${snapshot.sourceId}:${snapshot.relativePath}`;
-  return localPhotoRecord(snapshot, options.allowlist, options.priorById?.get(id));
+  return localPhotoRecord(snapshot, options.allowlist, prior);
 }
 
 /**

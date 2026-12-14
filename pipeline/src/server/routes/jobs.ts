@@ -83,9 +83,13 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
     async (req, res) => {
       if (remote(req, res)) return;
       if (refuseIfBusy(res)) return;
-      const body = await readJsonBody<{ sourceId?: unknown; volumeRoots?: unknown }>(req);
+      const body = await readJsonBody<{ sourceId?: unknown; volumeRoots?: unknown; mode?: unknown }>(req);
       if (typeof body.sourceId !== "string" || !isSourceId(body.sourceId)) {
         return json(res, 400, { error: "sourceId is required and must be valid" });
+      }
+      const mode = body.mode === undefined ? "incremental" : body.mode;
+      if (mode !== "incremental" && mode !== "full") {
+        return json(res, 400, { error: "mode must be incremental or full" });
       }
 
       const volumeRoots = body.volumeRoots === undefined ? await enumerateVolumeRoots() : body.volumeRoots;
@@ -127,6 +131,7 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
               sourceId: source.sourceId,
               label: source.label,
               rootPath: resolved.absoluteDir,
+              mode,
               ignore: matchesIgnore,
             },
             onProgress,

@@ -146,3 +146,8 @@
 - 本机副本仍是权威读源；来源目录只读、写保护、空间不足或离线时，镜像失败不会让本机保存失败，原因记录在注册项的 `mirrorLastError` 并在 Settings 来源卡片显示。来源目录可再次写入后，下一次成功写入清除错误。开关通过 loopback-only `POST /sources/local/mirror` 保存，不改文件、不触发扫描。
 - 从 U 盘镜像恢复本机索引和插入其他电脑的流程留待后续迭代。
 - 标题栏离线状态点复用 `contentStatus` 的 OneDrive 可用性检查；全部来源只在 OneDrive 与所有本地来源都不可用时显示状态点，单来源视图仍显示该来源自己的离线或歧义状态。提示复用现有 `.server-banner` Toast 样式。
+
+### 2026-12-15 增量/全量扫描与视频抽样指纹
+
+- `POST /jobs/local-scan` 接受 `mode: "incremental" | "full"`（缺省为 `incremental`）。增量扫描仍完整遍历目录并核对文件，但对已记录 `source.fileMtimeMs` 且大小、mtime、路径和指纹都一致的文件直接复用旧记录，不再读取文件内容；首次升级时旧记录（没有 `fileMtimeMs`）按大小匹配并写入当前 mtime 作为缓存种子，之后按 mtime 判断。`pendingFingerprint` 存在时强制重读。全量扫描忽略缓存，始终重新读取并计算指纹，用于校验同大小同 mtime 被替换的文件。
+- 视频指纹改为 `video-sha256:`：对大于 2 MiB 的文件只哈希文件大小 + 首 1 MiB + 尾 1 MiB；不超过 2 MiB 的视频整文件哈希。旧记录中的整文件 `sha256:` 视频指纹在仍匹配时保留，避免升级时丢失已有分析结果；Analyze 的视频变更检查会按旧指纹类型选择同一算法。

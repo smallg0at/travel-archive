@@ -140,6 +140,12 @@ export type PhotoSourceRef =
       sourceId: string;
       relativePath: string;
       fingerprint: string;
+      /**
+       * Source file mtime recorded by the scanner. Incremental scans reuse the
+       * fingerprint only when size, mtime and identity all still match; a full
+       * scan ignores this cache and reads every file again.
+       */
+      fileMtimeMs?: number;
       /** A changed file seen by Analyze that must be rescanned before retrying. */
       pendingFingerprint?: string;
     };

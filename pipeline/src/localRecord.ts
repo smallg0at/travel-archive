@@ -17,6 +17,8 @@ export interface LocalPhotoSnapshot {
   bytes: number;
   gps: GeoPoint | null;
   video: VideoMeta | null;
+  /** Scanner cache key for incremental runs; absent on pre-cache records. */
+  fileMtimeMs?: number;
 }
 
 /**
@@ -35,6 +37,7 @@ export function localPhotoRecord(
     sourceId: snapshot.sourceId,
     relativePath: snapshot.relativePath,
     fingerprint: snapshot.fingerprint,
+    ...(snapshot.fileMtimeMs !== undefined ? { fileMtimeMs: snapshot.fileMtimeMs } : {}),
   };
   const unchanged =
     prior?.id === id &&
