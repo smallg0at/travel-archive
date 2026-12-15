@@ -50,8 +50,9 @@ export function localOptions(providers: ProviderOption[]): ProviderOption[] {
 export async function checkProvider(
   id: string,
   typedKey?: string,
+  typedBaseUrl?: string,
 ): Promise<{ text: string; warn: boolean; ok: boolean }> {
-  const result = await validateGeneration(id, typedKey);
+  const result = await validateGeneration(id, typedKey, typedBaseUrl);
   if (result.ok) return { text: ui.settings.providerCheckOk, warn: false, ok: true };
   if (result.kind === "auth") return { text: ui.setup.keyRejected(result.detail), warn: true, ok: false };
   return { text: ui.settings.providerCheckUnreachable(result.detail), warn: true, ok: false };
@@ -258,7 +259,7 @@ export function providerChoice(opts: ProviderChoiceOptions): ProviderChoice {
       status.hidden = false;
       status.classList.remove("tone-warn");
       status.textContent = ui.settings.providerCheckBusy;
-      const result = await checkProvider(row.id, typed || undefined);
+      const result = await checkProvider(row.id, typed || undefined, urlInput.value.trim() || undefined);
       status.textContent = result.text;
       if (result.ok) status.insertAdjacentHTML("afterbegin", icon("check", 14));
       status.classList.toggle("tone-warn", result.warn);

@@ -697,12 +697,12 @@ export type ProviderValidation =
  * saved: `auth` = the provider rejected the key, `unreachable` = no answer.
  * The key itself never comes back — the response is only what happened.
  */
-export async function validateGeneration(provider: string, key?: string): Promise<ProviderValidation> {
+export async function validateGeneration(provider: string, key?: string, baseUrl?: string): Promise<ProviderValidation> {
   try {
     const res = await apiFetch("/config/validate", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ provider, key }),
+      body: JSON.stringify({ provider, key, baseUrl }),
     });
     return res.ok
       ? ((await res.json()) as ProviderValidation)

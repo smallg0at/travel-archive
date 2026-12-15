@@ -171,16 +171,17 @@ const RAW_PRESETS: ProviderPreset[] = [
     batchSize: 4,
   },
   {
-    // Unsloth Desktop exposes an OpenAI-compatible endpoint on local port 8925
-    // (UNSLOTH_BASE_URL overrides it). It requires an API key created in
-    // Unsloth's Settings -> API (sk-unsloth-...), stored here as UNSLOTH_API_KEY.
-    // Like LM Studio, opt out of response_format's json_object and ask local
-    // reasoning models for no extra thinking.
+    // Unsloth Desktop's default OpenAI-compatible endpoint is on local port
+    // 8888 (UNSLOTH_BASE_URL overrides it, e.g. when the port is changed in
+    // Unsloth). It requires an API key created in Unsloth's Settings -> API
+    // (sk-unsloth-...), stored here as UNSLOTH_API_KEY. Like LM Studio, opt out
+    // of response_format's json_object and ask local reasoning models for no
+    // extra thinking.
     id: "unsloth",
     label: "Local (Unsloth Desktop)",
     kind: "openai",
     scope: "local",
-    baseUrl: "http://127.0.0.1:8925/v1",
+    baseUrl: "http://127.0.0.1:8888/v1",
     model: "unsloth/Qwen3.5-9B-GGUF",
     apiKeyEnv: "UNSLOTH_API_KEY",
     requiresKey: true,
@@ -225,6 +226,7 @@ export const PRESETS: ProviderPreset[] = RAW_PRESETS.map((p) => ({
 export async function validateProvider(
   id: string,
   typedKey?: string,
+  typedBaseUrl?: string,
 ): Promise<{ ok: true } | { ok: false; kind: "auth" | "unreachable"; detail: string }> {
   const preset = presetById(id);
   if (!preset) return { ok: false, kind: "auth", detail: `unknown provider "${id}"` };
@@ -244,7 +246,14 @@ export async function validateProvider(
         return fail("auth", `Gemini rejected the key (${res.status})`);
       return fail("unreachable", `Gemini answered ${res.status} ${res.statusText}`);
     }
-    const base = (process.env[`${preset.id.toUpperCase()}_BASE_URL`] || preset.baseUrl || "").replace(/\/+$/, "");
+    // A URL typed in Settings is probed as typed, before anything is saved;
+    // a blank field falls back to the saved override or the preset default.
+    const base = (
+      (typedBaseUrl ?? "").trim() ||
+      process.env[`${preset.id.toUpperCase()}_BASE_URL`] ||
+      preset.baseUrl ||
+      ""
+    ).replace(/\/+$/, "");
     if (!base) return fail("unreachable", "no base URL configured");
     // Tolerate either spelling of the path ("/key" reads better in the
     // preset; the URL is built here) — an unnormalized double slash 404s

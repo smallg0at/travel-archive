@@ -139,11 +139,12 @@ export const systemRoutes = (ctx: RouteContext): Route[] => [
     "POST",
     async (req, res) => {
       if (!ctx.access.isLocal(req)) return json(res, 403, { error: "Local only" });
-      const body = await readJsonBody<{ provider?: unknown; key?: unknown }>(req);
+      const body = await readJsonBody<{ provider?: unknown; key?: unknown; baseUrl?: unknown }>(req);
       if (typeof body.provider !== "string" || !body.provider)
         return json(res, 400, { error: "provider is required" });
       const key = typeof body.key === "string" ? body.key : undefined;
-      return json(res, 200, await validateProvider(body.provider, key));
+      const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl : undefined;
+      return json(res, 200, await validateProvider(body.provider, key, baseUrl));
     },
   ],
 ];

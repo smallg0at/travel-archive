@@ -64,4 +64,28 @@ describe("the provider probe and a local key", () => {
     expect(urls[0]).toBe("http://127.0.0.1:8888/v1/models");
     expect(seen[0]?.authorization).toBe("Bearer sk-unsloth-test");
   });
+
+  it("probes a base URL typed in the form before it is saved, ahead of the saved override", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(String(url));
+      return new Response("{}", { status: 200 });
+    });
+    process.env.UNSLOTH_API_KEY = "sk-unsloth-test";
+    process.env.UNSLOTH_BASE_URL = "http://127.0.0.1:8888/v1";
+    const verdict = await validateProvider("unsloth", undefined, "http://127.0.0.1:8925/v1/");
+    expect(verdict.ok).toBe(true);
+    expect(urls[0]).toBe("http://127.0.0.1:8925/v1/models");
+  });
+
+  it("falls back to the saved override when the typed base URL is blank", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(String(url));
+      return new Response("{}", { status: 200 });
+    });
+    process.env.UNSLOTH_BASE_URL = "http://127.0.0.1:8925/v1";
+    await validateProvider("unsloth", undefined, "   ");
+    expect(urls[0]).toBe("http://127.0.0.1:8925/v1/models");
+  });
 });
