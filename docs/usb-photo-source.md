@@ -157,3 +157,9 @@
 - 本地提供者（Ollama / LM Studio / Unsloth Desktop）每请求最多 4 张照片，云端 OpenAI 兼容提供者仍为 6 张；批次之间按 `ANALYZE_CONCURRENCY` 并发。8K 上下文下两路并发各批不超过约 3.2K tokens，留出输出余量。
 - 本地分析的 800px 图片在 Unsloth 的视觉投影器（mmproj）跑在 GPU 时，4 张一批真实照片的请求约 9–20 秒；Unsloth Desktop 自动内存设置曾选择 46,848 上下文并给 llama-server 加 `--no-mmproj-offload`，视觉编码改走 CPU，导致首 token 25–160 秒。把该模型 Run settings 的 Context 固定为 8192，在 Extra llama-server arguments 填写 `--mmproj-offload` 并勾选 Always load with these settings 后，视觉投影器随 LLM 进 GPU，首 token 降到数秒量级，GPU 利用率可达 100%。
 - 取消任务会通过 AbortSignal 中止正在进行的模型请求，已完成照片逐张落盘，剩余项下次可继续。
+
+### 2026-12-15 Unsloth 自动加载与批量失败保护
+
+- Unsloth Desktop 只服务一个常驻模型，模型未加载时 `/v1/chat/completions` 返回 400 `No model loaded`。管道现在在任务开始前检查 `/v1/models`：未加载或上下文长度不是 8192 时，从 `/api/models/local` 找到匹配的本地 GGUF 条目（优先 LM Studio 的 `ref:...` id），调用 `/v1/load` 并传 `max_seq_length: 8192`、`n_parallel: 2`、`llama_extra_args: ["--mmproj-offload"]`。不要用 Hub 风格的 `unsloth/Qwen3.5-9B-GGUF` 调用 `/v1/load` 加载本地模型，Unsloth 会把它当仓库 id 并开始下载默认量化（实测触发了 UD-Q4_K_XL 下载）；没有本地条目时 loader 直接报错。
+- 任务进行中模型被卸载或切换时，请求收到 400 `No model loaded` 会自动重新加载并重试同一请求；并发请求共享同一次加载。任务日志会记录 `Loading <model> in Unsloth Desktop...` 与 `<model> loaded in Xs.`，已按正确设置常驻时只检查不重载。
+- 批量失败保护：`captionPhotos` 只在回复无法解析或返回数量与输入不一致时逐张重试；整批被 400/413/422 拒绝时也改为逐张请求，单张失败不再拖垮整批。401/403/404、模型无法加载、网络不可达等系统性错误不会退化成逐张请求。本地分析在连续 3 次系统性失败后以 `Stopped local analysis after 3 consecutive provider failures: ...` 失败收尾，不再刷完整个图库；已完成的照片保留，剩余照片下次继续。provider 的 `prepare` 失败时在发送任何照片前结束任务。

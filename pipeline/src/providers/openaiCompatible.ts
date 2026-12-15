@@ -12,6 +12,8 @@ import type {
 } from "./types.js";
 import { captionContextBlock } from "./captionContext.js";
 import { translatePrompt } from "./translatePrompt.js";
+import { isModelNotLoadedBody, isSystemicProviderError, ProviderHttpError } from "./errors.js";
+import type { ModelLoader } from "./unslothLoader.js";
 import { DAY_JSON_SHAPE, TRIP_JSON_SHAPE, dayJsonShape, tripJsonShape, dayPrompt, parseDaySummary, parseTripSummary, tripPrompt } from "./summarise.js";
 
 /**
@@ -150,7 +152,16 @@ export interface OpenAiCompatConfig {
    * batches must fit at once without evicting the KV cache.
    */
   batchSize?: number;
+  /**
+   * Optional on-demand model loader. When `chat` receives a "No model loaded"
+   * rejection (Unsloth Desktop), it asks the loader to make the model resident
+   * and retries the same request instead of failing the photos.
+   */
+  loader?: ModelLoader;
 }
+
+/** How many times one chat request may reload the model before giving up. */
+const MAX_MODEL_RELOADS = 2;
 
 async function chat(
   cfg: OpenAiCompatConfig,
@@ -162,6 +173,7 @@ async function chat(
   }
   const url = `${cfg.baseUrl.replace(/\/+$/, "")}/chat/completions`;
 
+  let modelReloads = 0;
   for (let attempt = 1; ; attempt++) {
     let res: Response;
     try {
@@ -204,11 +216,24 @@ async function chat(
 
     if (!res.ok) {
       const body = await res.text();
+      if (isModelNotLoadedBody(body) && cfg.loader && modelReloads < MAX_MODEL_RELOADS) {
+        modelReloads++;
+        try {
+          // First reload without forcing (another request may already have
+          // loaded it); a second missing-model answer forces a fresh load.
+          await cfg.loader.ensureLoaded({ signal: opts.signal, force: modelReloads > 1 });
+        } catch (loadErr) {
+          if (opts.signal?.aborted) throw loadErr;
+          throw new ProviderHttpError(cfg.label, res.status, body);
+        }
+        attempt--;
+        continue;
+      }
       if (attempt < MAX_ATTEMPTS && (res.status === 429 || res.status >= 500)) {
         await sleepAbortable(backoffMs(attempt, res.headers.get("retry-after")), opts.signal);
         continue;
       }
-      throw new Error(`${cfg.label} ${res.status}: ${body.slice(0, 300)}`);
+      throw new ProviderHttpError(cfg.label, res.status, body);
     }
 
     const body = (await res.json()) as {
@@ -337,7 +362,29 @@ async function captionPhoto(cfg: OpenAiCompatConfig, input: CaptionPhotoInput, s
  * asked for a `results` array in the same order; per-image context, where it
  * exists, is listed by number before the images so it lines up.
  */
-async function captionPhotos(cfg: OpenAiCompatConfig, inputs: CaptionPhotoInput[], signal?: AbortSignal): Promise<CaptionResult[]> {
+async function captionSingles(
+  cfg: OpenAiCompatConfig,
+  inputs: CaptionPhotoInput[],
+  signal?: AbortSignal,
+): Promise<(CaptionResult | undefined)[]> {
+  const results: (CaptionResult | undefined)[] = [];
+  for (const input of inputs) {
+    try {
+      results.push(await captionPhoto(cfg, input, signal));
+    } catch (err) {
+      if (signal?.aborted || isSystemicProviderError(err)) throw err;
+      console.warn(`  single image rejected by ${cfg.label} (${(err as Error).message}); leaving it for the next run`);
+      results.push(undefined);
+    }
+  }
+  return results;
+}
+
+async function captionPhotos(
+  cfg: OpenAiCompatConfig,
+  inputs: CaptionPhotoInput[],
+  signal?: AbortSignal,
+): Promise<(CaptionResult | undefined)[]> {
   if (inputs.length === 0) return [];
   if (inputs.length === 1) return [await captionPhoto(cfg, inputs[0], signal)];
 
@@ -370,19 +417,31 @@ async function captionPhotos(cfg: OpenAiCompatConfig, inputs: CaptionPhotoInput[
    * at the cost of a few extra calls — and a batch small enough to stay under
    * the output ceiling is the first line of defence anyway.
    */
-  let parsed: { results?: unknown[] };
+  let text: string;
   let batchUsage: CallUsage | undefined;
   try {
-    const { text, usage } = await chat(cfg, [{ role: "user", content }], { maxTokens: MAX_OUTPUT.captionBatch, signal });
-    batchUsage = usage;
+    const reply = await chat(cfg, [{ role: "user", content }], { maxTokens: MAX_OUTPUT.captionBatch, signal });
+    text = reply.text;
+    batchUsage = reply.usage;
+  } catch (err) {
+    if (signal?.aborted || isSystemicProviderError(err)) throw err;
+    // A request-level rejection of the batch (one bad image, too many images,
+    // payload too large) may still let every other image through alone.
+    console.warn(`  batch of ${inputs.length} was rejected (${(err as Error).message}); retrying one at a time`);
+    return captionSingles(cfg, inputs, signal);
+  }
+
+  let parsed: { results?: unknown[] };
+  try {
     parsed = looseJson(text) as { results?: unknown[] };
     if (!Array.isArray(parsed.results) || parsed.results.length === 0) throw new Error("no results array");
+    if (parsed.results.length !== inputs.length) {
+      throw new Error(`expected ${inputs.length} results, got ${parsed.results.length}`);
+    }
   } catch (err) {
     if (signal?.aborted) throw err;
     console.warn(`  batch of ${inputs.length} did not parse (${(err as Error).message}); retrying one at a time`);
-    const singles: CaptionResult[] = [];
-    for (const input of inputs) singles.push(await captionPhoto(cfg, input, signal));
-    return singles;
+    return captionSingles(cfg, inputs, signal);
   }
   // Charged once, on the first result; the rest carry none, so a caller summing
   // usage over a batch does not multiply the same call N times.
@@ -468,6 +527,12 @@ export function createOpenAiCompatProvider(cfg: OpenAiCompatConfig): AiProvider 
     captionPhoto: (input, signal) => captionPhoto(cfg, input, signal),
     captionPhotos: (inputs, signal) => captionPhotos(cfg, inputs, signal),
     batchSize: cfg.batchSize ?? BATCH_SIZE,
+    ...(cfg.loader
+      ? {
+          prepare: (signal?: AbortSignal, report?: (message: string) => void) =>
+            cfg.loader!.ensureLoaded({ signal, report }),
+        }
+      : {}),
     summarizeDay: (input) => summarizeDay(cfg, input),
     summarizeTrip: (input) => summarizeTrip(cfg, input),
     translate: (input) => translate(cfg, input),

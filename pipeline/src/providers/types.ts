@@ -229,9 +229,14 @@ export interface AiProvider {
    * contract for one-off use. Callers must tolerate a shorter return — a result
    * the model omitted is left for the next run.
    */
-  captionPhotos?(inputs: CaptionPhotoInput[], signal?: AbortSignal): Promise<CaptionResult[]>;
+  captionPhotos?(inputs: CaptionPhotoInput[], signal?: AbortSignal): Promise<(CaptionResult | undefined)[]>;
   /** Optional: how many `captionPhotos` wants per call. Ignored when absent. */
   batchSize?: number;
+  /**
+   * Optional setup before a job starts, e.g. loading a local model. `report`
+   * receives short status lines suitable for the job log.
+   */
+  prepare?(signal?: AbortSignal, report?: (message: string) => void): Promise<void>;
   summarizeDay(input: SummarizeDayInput): Promise<DaySummaryResult>;
   summarizeTrip(input: SummarizeTripInput): Promise<TripSummaryResult>;
   /** Text only, no images: the cheap way to put existing text into another language. */

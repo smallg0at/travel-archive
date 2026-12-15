@@ -1,6 +1,7 @@
 import { env } from "../env.js";
 import { geminiProvider } from "./gemini.js";
 import { createOpenAiCompatProvider, type OpenAiCompatConfig } from "./openaiCompatible.js";
+import { createUnslothLoader } from "./unslothLoader.js";
 import type { AiProvider } from "./types.js";
 
 /**
@@ -342,7 +343,14 @@ export function providerById(id: string): AiProvider {
     throw new Error(`Unknown AI_PROVIDER: "${id}" (known: ${PRESETS.map((p) => p.id).join(", ")})`);
   }
   if (preset.kind === "gemini") return geminiProvider;
-  return createOpenAiCompatProvider(openAiConfig(preset));
+  const cfg = openAiConfig(preset);
+  // Unsloth Desktop serves one resident model and answers 400 "No model
+  // loaded" when it is absent; the loader checks, loads, and reloads on that
+  // error so a job does not fail every photo in the batch.
+  if (preset.id === "unsloth") {
+    cfg.loader = createUnslothLoader({ baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model });
+  }
+  return createOpenAiCompatProvider(cfg);
 }
 
 export type { AiProvider, CaptionResult, DaySummaryResult } from "./types.js";

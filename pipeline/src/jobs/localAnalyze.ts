@@ -23,7 +23,16 @@ import {
   type ProgressFn,
 } from "./analyze.js";
 import { getProvider } from "../providers/index.js";
+import { isSystemicProviderError } from "../providers/errors.js";
 import type { AiProvider, CaptionPhotoInput, CaptionResult } from "../providers/types.js";
+
+/**
+ * Consecutive provider-wide failures tolerated before a local analysis stops.
+ * Three failed requests in a row (wrong key, endpoint down, model that cannot
+ * be loaded) will not fix itself on photo 5,000; stopping after a few photos
+ * keeps the failure report readable and leaves the rest for the next run.
+ */
+const MAX_CONSECUTIVE_PROVIDER_FAILURES = 3;
 
 export interface LocalAnalyzeOptions {
   sourceId: string;
@@ -44,7 +53,7 @@ export interface LocalAnalyzeResult extends Record<string, number> {
 
 export interface LocalAnalyzeDependencies {
   /** Test seam. Production calls use the configured provider only when the job runs. */
-  provider?: Pick<AiProvider, "captionPhoto"> & Partial<Pick<AiProvider, "captionPhotos" | "batchSize">>;
+  provider?: Pick<AiProvider, "captionPhoto"> & Partial<Pick<AiProvider, "captionPhotos" | "batchSize" | "prepare">>;
   assertGazetteerReady?: () => Promise<void>;
   /** Test seam; defaults to env.analyzeConcurrency (2 for local providers). */
   concurrency?: number;
@@ -194,11 +203,29 @@ export async function runLocalAnalyze(
   }
 
   const provider = deps.provider ?? getProvider();
+  if (provider.prepare) {
+    try {
+      await provider.prepare(signal, (message) => onProgress({ message }));
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new Error(`Could not prepare the AI provider: ${(error as Error).message}`);
+    }
+  }
   const sources = contextSources(index);
   const concurrency = Math.max(1, Math.floor(deps.concurrency ?? env.analyzeConcurrency));
   const batchSize = provider.captionPhotos ? Math.max(1, Math.floor(provider.batchSize ?? 1)) : 1;
   let anyChanged = false;
   let sourceOffline = false;
+  let fatalError: Error | null = null;
+  let consecutiveProviderFailures = 0;
+  const noteSystemicFailure = (error: unknown) => {
+    consecutiveProviderFailures++;
+    if (!fatalError && consecutiveProviderFailures >= MAX_CONSECUTIVE_PROVIDER_FAILURES) {
+      fatalError = new Error(
+        `Stopped local analysis after ${consecutiveProviderFailures} consecutive provider failures: ${(error as Error).message}`,
+      );
+    }
+  };
   onProgress({
     phase: "analyzing",
     done: 0,
@@ -210,7 +237,7 @@ export async function runLocalAnalyze(
   });
 
   for (const { month, targets } of plan) {
-    if (signal?.aborted || sourceOffline) break;
+    if (signal?.aborted || sourceOffline || fatalError) break;
     let monthChanged = false;
     const shard = await loadLocalShard(opts.sourceId, month);
     const geocoded = await geocodeBeforeCaptioning(shard, targets, onProgress, signal);
@@ -270,6 +297,7 @@ export async function runLocalAnalyze(
     for (let i = 0; i < targets.length; i += batchSize) chunks.push(targets.slice(i, i + batchSize));
 
     await pooled(chunks, concurrency, async (chunk) => {
+      if (fatalError || signal?.aborted || sourceOffline) return;
       const settled: Prepared[] = [];
       for (const target of chunk) {
         if (signal?.aborted || sourceOffline) return;
@@ -327,46 +355,63 @@ export async function runLocalAnalyze(
       if (settled.length === 0) return;
 
       const batchCaption = provider.captionPhotos;
-      if (!batchCaption) {
-        for (const entry of settled) {
-          let caption: CaptionResult;
-          try {
-            caption = await provider.captionPhoto(
-              {
-                imageBase64: entry.bytes.toString("base64"),
-                mediaType: "image/jpeg",
-                context: entry.context,
-              } satisfies CaptionPhotoInput,
-              signal,
-            );
-          } catch (error) {
-            if (signal?.aborted) return;
-            result.failed++;
-            onProgress({ message: `failed ${entry.current.fileName}: ${(error as Error).message}` });
-            continue;
+      const inputFor = (entry: Prepared): CaptionPhotoInput => ({
+        imageBase64: entry.bytes.toString("base64"),
+        mediaType: "image/jpeg",
+        context: entry.context,
+      });
+      let captions: (CaptionResult | undefined)[] | null = null;
+
+      if (batchCaption) {
+        try {
+          captions = await batchCaption(settled.map(inputFor), signal);
+          if (signal?.aborted) return;
+          if (!Array.isArray(captions) || captions.length === 0) {
+            throw new Error("provider returned no captions for the batch");
           }
-          await acceptCaption(entry, caption);
+          consecutiveProviderFailures = 0;
+        } catch (error) {
+          if (signal?.aborted) return;
+          if (isSystemicProviderError(error)) {
+            result.failed += settled.length;
+            onProgress({ message: `batch failed (${settled.length}): ${(error as Error).message}` });
+            noteSystemicFailure(error);
+            return;
+          }
+          // A request-level rejection of the batch should not lose the whole
+          // group: retry each photo alone so only the bad image fails.
+          onProgress({
+            message: `batch of ${settled.length} failed (${(error as Error).message}); retrying one photo at a time`,
+          });
+          captions = null;
         }
-        return;
       }
 
-      let captions: CaptionResult[];
-      try {
-        captions = await batchCaption(
-          settled.map((entry) => ({
-            imageBase64: entry.bytes.toString("base64"),
-            mediaType: "image/jpeg" as const,
-            context: entry.context,
-          })),
-          signal,
-        );
-      } catch (error) {
-        if (signal?.aborted) return;
-        result.failed += settled.length;
-        onProgress({ message: `batch failed (${settled.length}): ${(error as Error).message}` });
-        return;
+      if (captions === null) {
+        captions = [];
+        for (const entry of settled) {
+          if (signal?.aborted || sourceOffline || fatalError) return;
+          try {
+            const caption = await provider.captionPhoto(inputFor(entry), signal);
+            captions.push(caption);
+            consecutiveProviderFailures = 0;
+          } catch (error) {
+            if (signal?.aborted) return;
+            captions.push(undefined);
+            result.failed++;
+            onProgress({ message: `failed ${entry.current.fileName}: ${(error as Error).message}` });
+            if (isSystemicProviderError(error)) {
+              noteSystemicFailure(error);
+              if (fatalError) return;
+            }
+          }
+        }
       }
-      for (const [i, entry] of settled.entries()) await acceptCaption(entry, captions[i]);
+
+      for (const [i, entry] of settled.entries()) {
+        if (signal?.aborted || sourceOffline) return;
+        await acceptCaption(entry, captions[i]);
+      }
     });
 
     if (monthChanged) {
@@ -374,11 +419,17 @@ export async function runLocalAnalyze(
       if (summary) summary.analyzedCount = Object.values(shard.photos).filter((photo) => photo.analyzedAt).length;
       await saveLocalIndex(opts.sourceId, index);
     }
+    if (fatalError) break;
   }
 
   if (anyChanged) {
     await buildLocalSearchIndex(opts.sourceId, onProgress);
     await buildLocalHomeIndex(opts.sourceId, onProgress);
+  }
+  const fatal = fatalError as Error | null;
+  if (fatal) {
+    onProgress({ message: fatal.message });
+    throw fatal;
   }
   onProgress({
     phase: signal?.aborted ? "cancelled" : "done",

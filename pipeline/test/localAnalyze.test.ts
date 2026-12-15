@@ -8,6 +8,7 @@ import { registerSource } from "../src/localSources.js";
 import { runLocalScan } from "../src/jobs/localScan.js";
 import { planLocalAnalyze, runLocalAnalyze } from "../src/jobs/localAnalyze.js";
 import { loadLocalIndex, loadLocalSearchIndex, loadLocalShard } from "../src/localArchiveStore.js";
+import { ProviderHttpError } from "../src/providers/errors.js";
 
 const dirs: string[] = [];
 const previousHome = process.env.ARCHIVE_HOME;
@@ -35,6 +36,28 @@ async function prepareArchive() {
     () => {},
   );
   return { home, volume, source, sourceDir, photoPath };
+}
+
+/** One month with `count` dated photos, all in 2025-04. */
+async function prepareMany(count: number) {
+  const home = await tempDir("local-analyze-many-home-");
+  const volume = await tempDir("local-analyze-many-volume-");
+  process.env.ARCHIVE_HOME = home;
+  const sourceDir = join(volume, "photos");
+  await mkdir(sourceDir);
+  const jpeg = await sharp({ create: { width: 8, height: 6, channels: 3, background: "#2277aa" } }).jpeg().toBuffer();
+  for (let i = 0; i < count; i++) {
+    const hour = String(10 + Math.floor(i / 30)).padStart(2, "0");
+    const minute = String((i * 2) % 60).padStart(2, "0");
+    await writeFile(join(sourceDir, `IMG_20250412_${hour}${minute}00.jpg`), jpeg);
+  }
+  const source = await registerSource({ volumeRoot: volume, relativeDir: "photos", label: "Many fixture" });
+  await runLocalScan({ sourceId: source.sourceId, label: source.label, rootPath: sourceDir }, () => {});
+  return { home, volume, source, sourceDir };
+}
+
+function captionFor(n: number) {
+  return { contentType: "scene" as const, caption: `Caption ${n}`, tags: ["test"], extractedText: null, notable: false };
 }
 
 afterEach(async () => {
@@ -343,5 +366,146 @@ describe("local analyze", () => {
     expect(result.analyzed).toBe(0);
     expect(result.failed).toBe(0);
     expect(Date.now() - startedAt).toBeLessThan(1000);
+  });
+
+  it("stops after consecutive systemic batch failures instead of hammering every photo", async () => {
+    const { source } = await prepareMany(24);
+    let batchCalls = 0;
+    const messages: string[] = [];
+    const provider = {
+      async captionPhoto(): Promise<never> {
+        throw new Error("single path must not run");
+      },
+      async captionPhotos(): Promise<never> {
+        batchCalls++;
+        throw new ProviderHttpError(
+          "Local (Unsloth Desktop)",
+          400,
+          JSON.stringify({ error: { message: "No model loaded. Call POST /models/load first." } }),
+        );
+      },
+      batchSize: 4,
+    };
+    await expect(
+      runLocalAnalyze(
+        { sourceId: source.sourceId },
+        (update) => {
+          if (update.message) messages.push(update.message);
+        },
+        undefined,
+        { provider, assertGazetteerReady: async () => {}, concurrency: 1 },
+      ),
+    ).rejects.toThrow(/Stopped local analysis after 3 consecutive provider failures: Local \(Unsloth Desktop\) 400:.*No model loaded/);
+    expect(batchCalls).toBe(3);
+    expect(messages.filter((line) => line.startsWith("batch failed (4):"))).toHaveLength(3);
+    const shard = await loadLocalShard(source.sourceId, "2025-04");
+    expect(Object.values(shard.photos).every((photo) => !photo.analyzedAt)).toBe(true);
+  });
+
+  it("applies the same stop limit to a provider without batch requests", async () => {
+    const { source } = await prepareMany(12);
+    let calls = 0;
+    await expect(
+      runLocalAnalyze({ sourceId: source.sourceId }, () => {}, undefined, {
+        provider: {
+          async captionPhoto(): Promise<never> {
+            calls++;
+            throw new Error("fetch failed: ECONNREFUSED 127.0.0.1:8888");
+          },
+        },
+        assertGazetteerReady: async () => {},
+        concurrency: 1,
+      }),
+    ).rejects.toThrow(/Stopped local analysis after 3 consecutive provider failures: fetch failed/);
+    expect(calls).toBe(3);
+  });
+
+  it("retries a rejected batch one photo at a time and keeps the captions that still succeed", async () => {
+    const { source } = await prepareMany(4);
+    let batchCalls = 0;
+    let singleCalls = 0;
+    const messages: string[] = [];
+    const provider = {
+      async captionPhoto(): Promise<ReturnType<typeof captionFor>> {
+        singleCalls++;
+        if (singleCalls === 2) {
+          throw new ProviderHttpError("Local (Unsloth Desktop)", 400, JSON.stringify({ error: { message: "image could not be decoded" } }));
+        }
+        return captionFor(singleCalls);
+      },
+      async captionPhotos(): Promise<never> {
+        batchCalls++;
+        throw new ProviderHttpError("Local (Unsloth Desktop)", 400, JSON.stringify({ error: { message: "batch rejected" } }));
+      },
+      batchSize: 4,
+    };
+    const result = await runLocalAnalyze(
+      { sourceId: source.sourceId },
+      (update) => {
+        if (update.message) messages.push(update.message);
+      },
+      undefined,
+      { provider, assertGazetteerReady: async () => {}, concurrency: 1 },
+    );
+    expect(batchCalls).toBe(1);
+    expect(singleCalls).toBe(4);
+    expect(result.analyzed).toBe(3);
+    expect(result.failed).toBe(1);
+    expect(messages.some((line) => line.includes("retrying one photo at a time"))).toBe(true);
+    const shard = await loadLocalShard(source.sourceId, "2025-04");
+    expect(Object.values(shard.photos).filter((photo) => photo.analyzedAt)).toHaveLength(3);
+  });
+
+  it("prepares the provider before the first photo and forwards its status lines", async () => {
+    const { source } = await prepareArchive();
+    const order: string[] = [];
+    const messages: string[] = [];
+    const result = await runLocalAnalyze(
+      { sourceId: source.sourceId },
+      (update) => {
+        if (update.message) messages.push(update.message);
+      },
+      undefined,
+      {
+        provider: {
+          async prepare(_signal, report) {
+            order.push("prepare:start");
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            report?.("Loading Qwen3.5-9B-GGUF in Unsloth Desktop...");
+            order.push("prepare:done");
+          },
+          async captionPhoto() {
+            order.push("caption");
+            return captionFor(1);
+          },
+        },
+        assertGazetteerReady: async () => {},
+        concurrency: 1,
+      },
+    );
+    expect(order).toEqual(["prepare:start", "prepare:done", "caption"]);
+    expect(messages).toContain("Loading Qwen3.5-9B-GGUF in Unsloth Desktop...");
+    expect(result.analyzed).toBe(1);
+  });
+
+  it("fails before sending any photo when the provider cannot prepare its model", async () => {
+    const { source } = await prepareArchive();
+    let calls = 0;
+    await expect(
+      runLocalAnalyze({ sourceId: source.sourceId }, () => {}, undefined, {
+        provider: {
+          async prepare() {
+            throw new Error("Could not load Qwen3.5-9B-GGUF in Unsloth Desktop: GPU out of memory");
+          },
+          async captionPhoto() {
+            calls++;
+            return captionFor(1);
+          },
+        },
+        assertGazetteerReady: async () => {},
+        concurrency: 1,
+      }),
+    ).rejects.toThrow(/Could not prepare the AI provider: Could not load Qwen3\.5-9B-GGUF/);
+    expect(calls).toBe(0);
   });
 });

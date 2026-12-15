@@ -362,6 +362,7 @@ export async function runAnalyze(
   onProgress({ phase: "planning", message: "Loading index..." });
   const index = await loadIndex(token);
   const provider = getProvider();
+  if (provider.prepare) await provider.prepare(signal, (message) => onProgress({ message }));
   const sources = contextSources(index);
 
   const months = index.months.filter(
@@ -506,7 +507,7 @@ export async function runAnalyze(
         return;
       }
 
-      let captions: CaptionResult[];
+      let captions: (CaptionResult | undefined)[];
       try {
         captions = await provider.captionPhotos(
           settled.map((s) => ({ imageBase64: s.image.toString("base64"), mediaType: mediaTypeFor(s.record.fileName), context: s.context })),
