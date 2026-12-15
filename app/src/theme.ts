@@ -14,6 +14,7 @@
 
 import { ui } from "./i18n";
 import { rememberPref, THEME_KEY } from "./prefs";
+import { accentForeground } from "./accent";
 
 /**
  * Tells Electron which theme the window frame should follow.
@@ -36,6 +37,10 @@ function syncElectronTheme(explicit?: Theme): void {
 
 function applyAccentColor(color: string): void {
   document.documentElement.style.setProperty("--accent", color);
+  // Labels, check marks and buttons filled with the accent read their text
+  // colour from this token, so a bright system accent (yellow, light cyan)
+  // gets dark text instead of an unreadable white one.
+  document.documentElement.style.setProperty("--accent-foreground", accentForeground(color));
 }
 
 if (typeof window !== "undefined") {

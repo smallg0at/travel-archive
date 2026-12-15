@@ -25,12 +25,18 @@
  */
 :root {
   color-scheme: light;
-  --bg: #ffffff;              /* colorNeutralBackground1 */
+  --bg: #f6f6f8;              /* page canvas: a breath of grey so white cards lift off it */
   --bg-muted: #f5f5f5;        /* colorNeutralBackground3 — Fluent's nav surface */
   --text: #242424;            /* colorNeutralForeground1 */
   --text-secondary: #616161;  /* colorNeutralForeground3 */
   --border: #d1d1d1;          /* colorNeutralStroke1 */
   --accent: #0078d4;          /* colorBrandBackground / Fluent's Communication Blue */
+  /* Text and glyphs on an accent fill; theme.ts recomputes it when the accent
+     follows the system accent colour (bright accents switch to black). */
+  --accent-foreground: #ffffff;
+  /* Expanded months sit one step quieter than their year in light mode, where
+     the neutral secondary ink otherwise reads almost as dark as the heading. */
+  --nav-month-text: color-mix(in srgb, var(--text) 64%, transparent);
 
   /* Elevation as a formula, not a colour: mixing --text into --bg darkens a
      raised surface in light mode and lightens it in dark mode, which is the
@@ -83,9 +89,12 @@
   /* Fluent 2 component surfaces for Settings and Generate. Light theme uses
      ink-tinted translucency; the dark blocks below swap to white-tinted
      surfaces that rise as they layer over the canvas. */
-  --fluent-card-bg: rgba(0, 0, 0, 0.035);
+  /* Settings/Generate cards are solid white on the #f6f6f8 canvas, the way
+     Windows 11 Settings draws them: tinted ink over white made some card
+     kinds noticeably heavier than others. */
+  --fluent-card-bg: #ffffff;
   --fluent-card-border: rgba(0, 0, 0, 0.08);
-  --fluent-form-bg: rgba(0, 0, 0, 0.025);
+  --fluent-form-bg: #ffffff;
   --fluent-row-bg: rgba(0, 0, 0, 0.025);
   --fluent-row-hover: rgba(0, 0, 0, 0.055);
   --fluent-control-bg: rgba(0, 0, 0, 0.04);
@@ -93,9 +102,13 @@
   --fluent-control-border: rgba(0, 0, 0, 0.11);
   --fluent-control-border-top: rgba(0, 0, 0, 0.17);
   --fluent-divider: rgba(0, 0, 0, 0.06);
-  --fluent-input-bg: rgba(0, 0, 0, 0.03);
-  --fluent-input-border: rgba(0, 0, 0, 0.12);
-  --fluent-input-border-strong: rgba(0, 0, 0, 0.22);
+  /* WinUI 3 TextBox in light mode: white fill, hairline sides and a darker
+     bottom rule; a solid grey block reads as disabled. */
+  --fluent-input-bg: #ffffff;
+  --fluent-input-bg-hover: #f9f9f9;
+  --fluent-input-border: rgba(0, 0, 0, 0.08);
+  --fluent-input-border-strong: rgba(0, 0, 0, 0.45);
+  --fluent-input-bottom-width: 1.5px;
   --fluent-check-bg: rgba(0, 0, 0, 0.03);
   --fluent-check-border: rgba(0, 0, 0, 0.28);
   --fluent-selected: rgba(0, 0, 0, 0.06);
@@ -138,6 +151,8 @@
        dark surface, which is exactly why Fluent ships a separate value here
        rather than reusing one blue for both themes. */
     --accent: #2899f5;
+    --accent-foreground: #ffffff;
+    --nav-month-text: #adadad;
     --fluent-card-bg: rgba(255, 255, 255, 0.045);
     --fluent-card-border: rgba(255, 255, 255, 0.06);
     --fluent-form-bg: rgba(255, 255, 255, 0.035);
@@ -149,6 +164,8 @@
     --fluent-control-border-top: rgba(255, 255, 255, 0.13);
     --fluent-divider: rgba(255, 255, 255, 0.05);
     --fluent-input-bg: rgba(255, 255, 255, 0.045);
+    --fluent-input-bg-hover: rgba(255, 255, 255, 0.07);
+    --fluent-input-bottom-width: 2px;
     --fluent-input-border: rgba(255, 255, 255, 0.08);
     --fluent-input-border-strong: rgba(255, 255, 255, 0.16);
     --fluent-check-bg: rgba(255, 255, 255, 0.05);
@@ -182,6 +199,8 @@
   --text-secondary: #adadad;
   --border: #666666;
   --accent: #2899f5;
+  --accent-foreground: #ffffff;
+  --nav-month-text: #adadad;
   --flyout-bg: rgba(44, 44, 44, 0.92);
   --flyout-border: rgba(255, 255, 255, 0.08);
   --flyout-text: #ffffff;
@@ -200,6 +219,8 @@
   --fluent-control-border-top: rgba(255, 255, 255, 0.13);
   --fluent-divider: rgba(255, 255, 255, 0.05);
   --fluent-input-bg: rgba(255, 255, 255, 0.045);
+  --fluent-input-bg-hover: rgba(255, 255, 255, 0.07);
+  --fluent-input-bottom-width: 2px;
   --fluent-input-border: rgba(255, 255, 255, 0.08);
   --fluent-input-border-strong: rgba(255, 255, 255, 0.16);
   --fluent-check-bg: rgba(255, 255, 255, 0.05);
@@ -238,23 +259,25 @@ input[type="radio"] {
 }
 
 /* Themed scrollbars everywhere, rather than the OS default sitting on top of
-   an otherwise token-driven page. Firefox's two-property shorthand plus
-   WebKit's pseudo-elements (Electron is Chromium, so the second is what
-   actually renders here) — a transparent track and a thumb in `--border`
-   that steps up to `--text-secondary` on hover, the same relationship
-   `.month-link` already uses for hover. `background-clip: padding-box` on a
-   transparent border is what insets the thumb from the track's edges without
-   a fixed pixel gap that would look wrong at a different scrollbar width.
-   `#month-nav`'s own `::-webkit-scrollbar { display: none }` in the mobile
-   media query below still wins over this — a `display: none` there overrides
-   regardless of which rule has higher specificity. */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
-}
+   an otherwise token-driven page. Chromium's pseudo-elements are what actually
+   render here (Electron and the Android WebView are both Chromium): a
+   transparent track and a thumb in `--border` that steps up to
+   `--text-secondary` on hover, the same relationship `.month-link` already
+   uses for hover. `background-clip: padding-box` on a transparent border is
+   what insets the thumb from the track's edges without a fixed pixel gap that
+   would look wrong at a different scrollbar width.
+   Deliberately no `scrollbar-width` / `scrollbar-color` here: Chromium gives
+   those the nod over `::-webkit-scrollbar`, and its native "thin" scrollbar
+   paints the old ▴ / ▾ arrow buttons — the ones that showed beside the year
+   list. Styling only the pseudo-elements keeps every scrollbar arrowless. */
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -760,29 +783,31 @@ html.desktop-shell #job-drawer {
 /* The month list scrolls; the job panel stays pinned below it. With 61 months
    in the nav, a panel that scrolled with them sat far below the fold and was
    effectively invisible. */
+/* A 5px overlay-quiet scrollbar that stays out of the rows' alignment: the
+   scrollbar occupies 5px inside this box, so 3px of right padding keeps every
+   year/month row's right edge 8px from the sidebar divider — the same inset
+   #nav-top, #nav-tools and the rows inside them use. `stable` reserves the
+   strip even when the list is short, so expanding a year never shifts rows. */
 #month-nav {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 8px;
+  padding: 10px 3px 10px 8px;
+  scrollbar-gutter: stable;
 }
-html.desktop-shell #month-nav {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--border) 30%, transparent) transparent;
+#month-nav::-webkit-scrollbar {
+  width: 5px;
 }
-html.desktop-shell #month-nav::-webkit-scrollbar {
-  width: 6px;
-}
-html.desktop-shell #month-nav::-webkit-scrollbar-track {
+#month-nav::-webkit-scrollbar-track {
   background: transparent;
 }
-html.desktop-shell #month-nav::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--border) 30%, transparent);
+#month-nav::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--border) 32%, transparent);
   border: none;
   border-radius: 999px;
 }
-html.desktop-shell #month-nav::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--border) 60%, transparent);
+#month-nav::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--border) 72%, transparent);
 }
 
 .nav-group { position: relative; }
@@ -909,7 +934,7 @@ html.desktop-shell .nav-year:hover {
   border: none;
   border-radius: var(--radius-s);
   background: none;
-  color: var(--text-secondary);
+  color: var(--nav-month-text);
   cursor: pointer;
 }
 /* Generate/Settings reuse `.month-link` for the same row height and hover, but
@@ -1383,7 +1408,7 @@ img.thumb-failed:hover {
   border: 1px solid var(--accent);
   border-radius: var(--radius-l);
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-foreground);
   cursor: pointer;
 }
 .photo-time-save:disabled { opacity: 0.55; cursor: default; }
@@ -1490,7 +1515,7 @@ img.thumb-failed:hover {
 .stop-save {
   border-color: var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-foreground);
 }
 /* Rewriting costs a model call, so it sits apart from Save and Cancel rather
    than reading as the third of three equivalent buttons. */
@@ -1754,7 +1779,7 @@ img.thumb-failed:hover {
   border-radius: var(--radius-s);
 }
 .retime-bar .retime-save {
-  color: #fff;
+  color: var(--accent-foreground);
   background: var(--accent);
   border-color: var(--accent);
 }
@@ -2897,7 +2922,6 @@ html.desktop-shell .lightbox-header {
   min-height: 0;
   overflow-y: auto;
   padding-right: 6px;
-  scrollbar-width: thin;
 }
 
 /* The day's other photographs, under the text in the pane: a caption line, then
@@ -2998,14 +3022,14 @@ html.desktop-shell .lightbox-header {
    fetched when needed. Borrowed model, borrowed symbols. */
 
 /* Pinned to the bottom of the sidebar rather than the end of the list. */
+/* Home is the first item of the main navigation, not a section of its own:
+   no rule under it. The only divider in the sidebar is above the tools. */
 #nav-top {
   flex-shrink: 0;
   padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
 }
 html.desktop-shell #nav-top {
   background: transparent;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
 }
 #nav-tools {
   flex-shrink: 0;
@@ -3026,15 +3050,38 @@ html.desktop-shell #nav-tools {
 
 /* What is running, in a word, beside the sidebar entry — see activity.ts. */
 .nav-activity-status {
+  display: inline-block;
   margin-left: auto;
   min-width: 0;
+  max-width: 92px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
+  line-height: 16px;
   color: var(--accent);
 }
 .nav-activity-status:empty { display: none; }
+/* A small ring spinner ahead of the word while something is running. */
+.nav-activity-status:not(:empty)::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  margin-right: 5px;
+  vertical-align: -2px;
+  border: 1.5px solid color-mix(in srgb, currentColor 26%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: nav-activity-spin 0.9s linear infinite;
+}
+@keyframes nav-activity-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-activity-status:not(:empty)::before { animation: none; }
+}
 @media (max-width: 700px) {
   .nav-activity-status { display: none; }
 }
@@ -3062,7 +3109,6 @@ html.desktop-shell #nav-tools {
   overflow-y: auto;
   padding: 4px 0 20px;
   font-size: 12px;
-  scrollbar-width: thin;
 }
 .page-contents h2 {
   margin: 0 0 8px;
@@ -3532,7 +3578,7 @@ html.desktop-shell #nav-tools {
 .set-btn.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-foreground);
 }
 /* Both conflict choices destroy one copy, so neither gets to look like the
    safe default. */
@@ -4432,7 +4478,7 @@ body.map-expanded::after {
   border: 0;
   border-radius: var(--radius-l);
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-foreground);
   cursor: pointer;
 }
 .gate-submit:disabled { opacity: 0.6; cursor: default; }
@@ -5287,7 +5333,7 @@ html.desktop-shell .nav-year-leaf.active { background: var(--surface-selected); 
   cursor: default;
 }
 .set-btn.primary {
-  color: #fff;
+  color: var(--accent-foreground);
   background: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 84%, #fff);
   border-top-color: color-mix(in srgb, var(--accent) 76%, #fff);
@@ -5322,7 +5368,7 @@ html.desktop-shell .nav-year-leaf.active { background: var(--surface-selected); 
   color: var(--text);
   background-color: var(--fluent-input-bg);
   border: 1px solid var(--fluent-input-border);
-  border-bottom: 2px solid var(--fluent-input-border-strong);
+  border-bottom: var(--fluent-input-bottom-width) solid var(--fluent-input-border-strong);
   border-radius: 6px;
   padding: 0 10px;
   height: 32px;
@@ -5334,7 +5380,7 @@ html.desktop-shell .nav-year-leaf.active { background: var(--surface-selected); 
 .set-box-form input:hover,
 .setup-input:hover,
 .job-panel .job-select:hover {
-  background-color: color-mix(in srgb, var(--fluent-input-bg) 78%, var(--fluent-control-hover));
+  background-color: var(--fluent-input-bg-hover);
 }
 .set-select:focus,
 .set-scan-field input:focus,
@@ -5342,7 +5388,7 @@ html.desktop-shell .nav-year-leaf.active { background: var(--surface-selected); 
 .setup-input:focus,
 .job-panel .job-select:focus {
   outline: none;
-  border-bottom-color: var(--fluent-focus);
+  border-bottom-color: var(--accent);
   box-shadow: none;
 }
 select.set-select,
@@ -5616,7 +5662,7 @@ select option {
   margin: 0;
   padding: 11px 14px;
   border: 0;
-  background: var(--fluent-row-bg);
+  background: var(--fluent-card-bg);
   font-size: 12.5px;
   transition: background-color 120ms ease;
 }
@@ -5624,18 +5670,18 @@ select option {
 .set-group > .set-note {
   margin: 0;
   padding: 12px 14px;
-  background: var(--fluent-row-bg);
+  background: var(--fluent-card-bg);
 }
 .set-group > .set-check {
   margin: 0;
   padding: 11px 14px;
-  background: var(--fluent-row-bg);
+  background: var(--fluent-card-bg);
   transition: background-color 120ms ease;
 }
 .set-group > .set-check:hover { background: var(--fluent-row-hover); }
 .set-group > .set-actions {
   padding: 12px 14px;
-  background: var(--fluent-row-bg);
+  background: var(--fluent-card-bg);
 }
 
 .set-card {
@@ -5674,7 +5720,7 @@ select option {
 .set-layout .set-group > .set-box {
   padding: 2px 14px 14px;
   border-radius: 0;
-  background: var(--fluent-row-bg);
+  background: var(--fluent-card-bg);
 }
 .set-layout .set-box-form { gap: 10px; margin-top: 0; }
 .set-layout .set-box-form .set-actions { padding-top: 2px; }
@@ -5811,14 +5857,14 @@ select option {
   border-left: 1px solid var(--fluent-card-border);
   border-right: 1px solid var(--fluent-card-border);
   border-radius: 0;
-  background: var(--fluent-row-bg);
+  background: var(--fluent-card-bg);
   overflow: hidden;
   transition: background-color 120ms ease;
 }
 .set-provider:hover { background: var(--fluent-row-hover); }
 .set-provider.is-active {
   border-color: var(--fluent-card-border);
-  background: color-mix(in srgb, var(--accent) 5%, var(--fluent-row-bg));
+  background: color-mix(in srgb, var(--accent) 5%, var(--fluent-card-bg));
 }
 .set-provider.is-active:hover {
   background: color-mix(in srgb, var(--accent) 8%, var(--fluent-row-hover));
@@ -5908,7 +5954,7 @@ select option {
   font-weight: 600;
   color: var(--text);
 }
-.set-group > .set-acc { background: var(--fluent-row-bg); }
+.set-group > .set-acc { background: var(--fluent-card-bg); }
 .set-group > .set-acc:hover { background: var(--fluent-row-hover); }
 .set-layout .set-acc + .set-acc { border-top: 1px solid var(--fluent-divider); }
 .set-layout .set-acc-head { gap: 10px; padding: 11px 14px; font-size: 12.5px; }
@@ -6075,7 +6121,7 @@ select option {
   color: var(--text);
   background-color: var(--fluent-input-bg);
   border: 1px solid var(--fluent-input-border);
-  border-bottom: 2px solid var(--fluent-input-border-strong);
+  border-bottom: var(--fluent-input-bottom-width) solid var(--fluent-input-border-strong);
   border-radius: 6px;
   outline: none;
   box-shadow: none;
@@ -6092,7 +6138,7 @@ select option {
 #content .job-panel .job-field input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):hover,
 #content .job-panel .job-field textarea:hover,
 #content .job-panel .job-select:hover {
-  background-color: color-mix(in srgb, var(--fluent-input-bg) 78%, var(--fluent-control-hover));
+  background-color: var(--fluent-input-bg-hover);
 }
 #content .job-panel .job-field:focus-within input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
 #content .job-panel .job-field:focus-within textarea,
@@ -6100,7 +6146,7 @@ select option {
 #content .job-panel .job-field textarea:focus,
 #content .job-panel .job-select:focus {
   outline: none;
-  border-bottom-color: var(--fluent-focus);
+  border-bottom-color: var(--accent);
   box-shadow: none;
 }
 #content .job-panel .job-field input[type="date"] { padding-right: 8px; }
@@ -6290,7 +6336,7 @@ select option {
   background: color-mix(in srgb, var(--fluent-control-hover) 78%, var(--text) 7%);
 }
 #content .job-panel button.job-btn-primary {
-  color: #fff;
+  color: var(--accent-foreground);
   background: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 84%, #fff);
   border-top-color: color-mix(in srgb, var(--accent) 76%, #fff);
@@ -6428,7 +6474,7 @@ select option {
 }
 .job-panel .trip-suggestions .sug-actions button:disabled { opacity: 0.42; cursor: default; }
 .job-panel .trip-suggestions .sug-create {
-  color: #fff !important;
+  color: var(--accent-foreground) !important;
   background: var(--accent) !important;
   border-color: var(--accent) !important;
 }
@@ -6664,7 +6710,6 @@ select option {
   white-space: pre-wrap;
   word-break: break-word;
   color-scheme: dark;
-  scrollbar-width: thin;
 }
 
 .activity-actions,
@@ -6857,7 +6902,6 @@ select option {
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
-  scrollbar-width: thin;
 }
 
 @media (max-width: 640px) {

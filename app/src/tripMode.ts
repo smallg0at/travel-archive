@@ -186,7 +186,7 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
           <span>${ui.generate.documents}</span>
           <div class="job-file-picker">
             <input type="file" class="job-file-input" name="documents" multiple accept=".txt,.md,.markdown" />
-            <span class="job-file-icon" aria-hidden="true">${icon("export", 18)}</span>
+            <span class="job-file-icon" aria-hidden="true">${icon("document", 18)}</span>
             <span class="job-file-label"></span>
             <button type="button" class="job-file-clear" hidden aria-label="${ui.generate.documentsClear}" title="${ui.generate.documentsClear}">${icon("close", 14)}</button>
             <button type="button" class="job-file-choose job-btn job-btn-secondary">${ui.generate.documentsChoose}</button>
@@ -348,7 +348,9 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
     row.appendChild(field(ui.common.from, `<input type="date" name="from"${rangeRequired} />`));
     row.appendChild(field(ui.common.to, `<input type="date" name="to"${rangeRequired} />`));
     if (form.dataset.mode === "trip") {
-      row.appendChild(field(ui.generate.name, `<input type="text" name="name" />`));
+      row.appendChild(
+        field(ui.generate.name, `<input type="text" name="name" placeholder="${ui.generate.namePlaceholder}" />`),
+      );
     }
   }
 
