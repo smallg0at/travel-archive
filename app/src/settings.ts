@@ -56,7 +56,7 @@ import { renderContentLanguageControl } from "./contentLang";
 import { fmtDate, jobPhase, num, ui } from "./i18n";
 import qrcode from "qrcode-generator";
 import { checkProvider, keyState, providerChoice, providerName } from "./providerChoice";
-import { button, card, group, labelledInput, row, section, setPathValue, setRowValue } from "./settingsUi";
+import { button, card, listCard, labelledInput, row, section, setPathValue, setRowValue } from "./settingsUi";
 import { screensSection } from "./screensSettings";
 import { localSourceStatus, onLocalSourceStatusChange, refreshArchiveSourceOptions } from "./sourceSelector";
 import { refreshCurrentArchive } from "./dayEdit";
@@ -416,7 +416,7 @@ function librarySection(archive: ArchiveStatus | null): HTMLElement {
     sections: row(ui.settings.sections, ""),
     schema: row(ui.settings.schema, ""),
   };
-  const rowsCard = group(...Object.values(rows));
+  const rowsCard = listCard(...Object.values(rows));
   body.append(note, rowsCard);
 
   const update = (next: ArchiveStatus | null) => {
@@ -609,7 +609,7 @@ function localSourceCard(
   afterScan: () => void,
   refreshSources: () => Promise<void>,
 ): HTMLElement {
-  const card = el<HTMLElement>(`<article class="set-source-card"></article>`);
+  const card = el<HTMLElement>(`<article class="set-card set-source-card"></article>`);
   const head = el<HTMLDivElement>(`<div class="set-source-head"></div>`);
   const title = el<HTMLHeadingElement>(`<h4 class="set-source-title"></h4>`);
   title.textContent = source.label;
@@ -960,7 +960,7 @@ function concurrencySection(): HTMLElement {
   plus.setAttribute("aria-label", ui.settings.concurrencyIncrease);
   stepper.append(minus, value, plus);
   rowNode.append(copy, stepper);
-  const cardNode = group(rowNode);
+  const cardNode = listCard(rowNode);
   cardNode.classList.add("set-concurrency-card");
   const hint = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
   hint.textContent = ui.settings.concurrencyHint;
@@ -1182,7 +1182,7 @@ function syncSection(status: SyncStatus): HTMLElement {
 
   const checked = row(ui.settings.lastChecked, relative(status.checkedAt));
   const synced = row(ui.settings.lastSynced, relative(status.syncedAt));
-  body.appendChild(group(checked, synced));
+  body.appendChild(listCard(checked, synced));
 
   const progress = el<HTMLDivElement>(`<div class="set-progress" hidden></div>`);
 
@@ -1254,14 +1254,15 @@ function syncSection(status: SyncStatus): HTMLElement {
   pick.value = String(status.settings?.intervalMinutes ?? 0);
   pick.addEventListener("change", () => void saveSyncSettings({ intervalMinutes: Number(pick.value) }));
   every.appendChild(pick);
-  body.appendChild(group(auto, every));
+  body.appendChild(listCard(auto, every));
   return s;
 }
 
 function offlineSection(status: SyncStatus): HTMLElement {
   const s = section(ui.settings.kept);
   const body = s.querySelector(".set-body")!;
-  const list = el<HTMLDivElement>(`<div class="set-pins set-group"></div>`);
+  const list = listCard();
+  list.classList.add("set-pins");
   body.appendChild(list);
 
   const renderPins = (pins: SyncStatus["pins"]) => {
@@ -1358,11 +1359,11 @@ function aboutSection(archive: ArchiveStatus | null): HTMLElement {
   }
 
   const updater = window.electronAPI?.updates;
-  if (updater) body.appendChild(group(updateRow(updater)));
+  if (updater) body.appendChild(listCard(updateRow(updater)));
 
   body.appendChild(el(`<h3 class="set-subhead"></h3>`) as HTMLElement).textContent = ui.settings.notices;
   body.appendChild(
-    group(
+    listCard(
       licenceBlock("notices", ui.settings.noticesThirdParty, ui.settings.noticesThirdPartyHint),
       licenceBlock("license", ui.settings.noticesLicense, ui.settings.noticesLicenseHint),
     ),
@@ -1441,7 +1442,7 @@ function appearanceSection(): HTMLElement {
 
   const sidebar = el<HTMLDivElement>(`<div class="set-row"><span>${ui.settings.sidebarWidth}</span></div>`);
   sidebar.appendChild(button(ui.common.reset, resetSidebarWidth));
-  body.appendChild(group(theme, density, language, sidebar));
+  body.appendChild(listCard(theme, density, language, sidebar));
   return s;
 }
 
@@ -1500,7 +1501,7 @@ function notifySection(): HTMLElement {
   const test = button(ui.settings.notifyTest, () => void runTest());
   testActions.appendChild(test);
 
-  const switches = group(success.wrap, failures.wrap);
+  const switches = listCard(success.wrap, failures.wrap);
   switches.hidden = true;
   body.append(switches, testActions, testNote, problem);
 
@@ -1716,7 +1717,7 @@ function remoteSection(): HTMLElement {
   logRow.hidden = true;
   const openWarn = el<HTMLParagraphElement>(`<p class="set-note tone-warn" hidden>${ui.settings.remoteOpen}</p>`);
   const savedWarn = el<HTMLParagraphElement>(`<p class="set-note tone-warn" hidden>${ui.settings.remoteSaved}</p>`);
-  const infoCard = group(hostRow, passRow, logRow);
+  const infoCard = listCard(hostRow, passRow, logRow);
   body.append(reach, infoCard, openWarn, savedWarn);
 
   const exposedLabel = el<HTMLLabelElement>(

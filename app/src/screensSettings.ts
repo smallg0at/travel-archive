@@ -20,7 +20,7 @@ import {
   type ScreensStatus,
 } from "./backend";
 import { providerChoice } from "./providerChoice";
-import { button, group, row, section, setRowValue } from "./settingsUi";
+import { button, listCard, row, section, setRowValue } from "./settingsUi";
 import {
   forgetScreenCaptions,
   onScreenCaptions,
@@ -150,7 +150,7 @@ export function screensSection(): HTMLElement {
     note: ui.generate.screensServiceNote,
     unknownService: ui.generate.screensServiceUnset,
   });
-  body.append(group(keyRow, keyNote, keyBox, deviceRow, unlockBox, forgetBox), choice.el);
+  body.append(listCard(keyRow, keyNote, keyBox, deviceRow, unlockBox, forgetBox), choice.el);
 
   // ---------------------------------------------------------------------
   // Painting

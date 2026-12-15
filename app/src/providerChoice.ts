@@ -57,13 +57,18 @@ export async function checkProvider(
   return { text: ui.settings.providerCheckUnreachable(result.detail), warn: true, ok: false };
 }
 
-/** A group of services, under the heading that names where they run. */
-function providerGroup(title: string): HTMLDivElement {
+/**
+ * A group of services, under the heading that names where they run. The rows
+ * live in a list-layout `.set-card`, the same surface as every other Settings
+ * card, with hairlines between the services.
+ */
+function providerGroup(title: string): { root: HTMLDivElement; list: HTMLDivElement } {
   const root = el<HTMLDivElement>(`<div class="set-provider-group"></div>`);
   const heading = el<HTMLHeadingElement>(`<h3 class="set-provider-group-title"></h3>`);
   heading.textContent = title;
-  root.append(heading);
-  return root;
+  const list = el<HTMLDivElement>(`<div class="set-card set-provider-list" data-list=""></div>`);
+  root.append(heading, list);
+  return { root, list };
 }
 
 export interface ProviderChoiceOptions {
@@ -129,7 +134,7 @@ export function providerChoice(opts: ProviderChoiceOptions): ProviderChoice {
     local: providerGroup(ui.settings.providersLocal),
     cloud: providerGroup(ui.settings.providersCloud),
   };
-  root.append(groups.local, groups.cloud);
+  root.append(groups.local.root, groups.cloud.root);
 
   /**
    * One collapsible row per backend, built once, then updated in place.
@@ -194,7 +199,7 @@ export function providerChoice(opts: ProviderChoiceOptions): ProviderChoice {
     actions.append(checkButton, useButton);
     panel.append(fields, rowNote, getKey, status, actions);
     rowRoot.append(head, panel);
-    groups[scope].appendChild(rowRoot);
+    groups[scope].list.appendChild(rowRoot);
 
     const urlInput = urlField.querySelector("input") as HTMLInputElement;
     const modelInput = modelField.querySelector("input") as HTMLInputElement;
@@ -314,8 +319,8 @@ export function providerChoice(opts: ProviderChoiceOptions): ProviderChoice {
       }
       row.paint(option, option.id === activeId);
     }
-    groups.local.hidden = !candidates().some((p) => p.scope === "local");
-    groups.cloud.hidden = !candidates().some((p) => p.scope === "cloud");
+    groups.local.root.hidden = !candidates().some((p) => p.scope === "local");
+    groups.cloud.root.hidden = !candidates().some((p) => p.scope === "cloud");
   };
 
   /**

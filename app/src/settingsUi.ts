@@ -15,16 +15,25 @@ export function section(title: string): HTMLElement {
   return node;
 }
 
-/** A grouped card list: tightly stacked rows inside one rounded Fluent surface. */
-export function group(...children: (HTMLElement | null | undefined)[]): HTMLElement {
-  const node = el<HTMLElement>(`<div class="set-group"></div>`);
+/**
+ * A Fluent SettingsCard for forms and multi-line content: the one card surface
+ * every block on the page uses. `listCard()` below is the same card in its
+ * flush row-list layout.
+ */
+export function card(...children: (HTMLElement | null | undefined)[]): HTMLElement {
+  const node = el<HTMLElement>(`<div class="set-card"></div>`);
   for (const child of children) if (child) node.appendChild(child);
   return node;
 }
 
-/** A single padded Fluent SettingsCard for forms and multi-line content. */
-export function card(...children: (HTMLElement | null | undefined)[]): HTMLElement {
-  const node = el<HTMLElement>(`<div class="set-card"></div>`);
+/**
+ * A list-layout card: one `.set-card` surface too, but edge-to-edge rows with
+ * hairline separators. `data-list` only switches the layout; colour, border
+ * and radius come from `.set-card`, so list cards and content cards can never
+ * drift into two different greys again.
+ */
+export function listCard(...children: (HTMLElement | null | undefined)[]): HTMLElement {
+  const node = el<HTMLElement>(`<div class="set-card" data-list=""></div>`);
   for (const child of children) if (child) node.appendChild(child);
   return node;
 }
