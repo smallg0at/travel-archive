@@ -896,6 +896,8 @@ export const en = {
       const minutes = Math.round(seconds / 60);
       return minutes < 60 ? `${num(minutes)} min` : `${num(Math.floor(minutes / 60))} h ${num(minutes % 60)} min`;
     },
+    /** Remaining time on a running job's progress bar; `finish` is a clock time. */
+    eta: (remaining: string, finish: string) => `About ${remaining} left · ETA ${finish}`,
     noServer: "Activity requires the desktop app's local server",
   },
 

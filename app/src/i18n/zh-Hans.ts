@@ -842,6 +842,8 @@ export const zhHans: Messages = {
       const minutes = Math.round(seconds / 60);
       return minutes < 60 ? `${num(minutes)} 分钟` : `${num(Math.floor(minutes / 60))} 小时 ${num(minutes % 60)} 分钟`;
     },
+    /** Remaining time on a running job's progress bar; `finish` is a clock time. */
+    eta: (remaining, finish) => `约剩 ${remaining} · 预计 ${finish} 完成`,
     noServer: "“活动”需要桌面端应用的本地服务器",
   },
 

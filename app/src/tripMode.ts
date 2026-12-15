@@ -35,7 +35,8 @@ import { activeLocalSourceId, canGenerateForCurrentArchive, currentArchiveSource
 import { icon } from "./icons";
 import { SUMMARY_MIN_PHOTOS } from "@travel-archive/shared";
 import { fmtDateTime, num, ui } from "./i18n";
-import { claimRefresh, jobLabel } from "./activity";
+import { claimRefresh, etaText, jobLabel } from "./activity";
+import { createEtaTracker, estimateEta, recordEtaSample } from "./jobEta";
 import { mountTripSuggestions } from "./tripSuggestions";
 import { localOptions, providerName } from "./providerChoice";
 
@@ -68,6 +69,10 @@ function field(label: string, control: string): HTMLElement {
   return wrap;
 }
 
+/** ETA history for the job currently shown in the panel; a new job starts fresh. */
+let progressEtaJobId: string | null = null;
+let progressEta = createEtaTracker();
+
 function renderProgress(panel: HTMLElement, job: JobRecord): void {
   const box = panel.querySelector(".job-progress") as HTMLElement;
   box.hidden = false;
@@ -78,6 +83,30 @@ function renderProgress(panel: HTMLElement, job: JobRecord): void {
   const phase = jobLabel(job.kind, job.status);
   box.querySelector(".job-phase")!.textContent =
     `${phase}${job.progress.total > 0 ? ` · ${num(job.progress.done)}/${num(job.progress.total)}` : ""}`;
+
+  if (progressEtaJobId !== job.id) {
+    progressEtaJobId = job.id;
+    progressEta = createEtaTracker();
+  }
+  const etaNode = box.querySelector<HTMLElement>(".job-eta");
+  if (etaNode) {
+    if (job.status === "running") {
+      const now = Date.now();
+      const startedAt = Date.parse(job.startedAt);
+      const { phase: progressPhase, done, total } = job.progress;
+      if (progressEta.samples.length === 0 && Number.isFinite(startedAt) && startedAt < now && done > 0) {
+        recordEtaSample(progressEta, startedAt, progressPhase, 0, total);
+      }
+      recordEtaSample(progressEta, now, progressPhase, done, total);
+      const text = etaText(estimateEta(progressEta, now));
+      etaNode.hidden = !text;
+      etaNode.textContent = text ?? "";
+    } else {
+      progressEta.samples = [];
+      etaNode.hidden = true;
+      etaNode.textContent = "";
+    }
+  }
 
   // Model output and file names end up in here, so it is set as text.
   box.querySelector(".job-log")!.textContent = job.log.slice(-6).join("\n");
@@ -286,6 +315,7 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
           <button type="button" class="job-cancel job-btn job-btn-secondary">${ui.common.cancel}</button>
         </div>
         <div class="job-bar"><div class="job-bar-fill"></div></div>
+        <div class="job-eta job-run-eta" hidden></div>
         <pre class="job-log"></pre>
       </div>
     </section>

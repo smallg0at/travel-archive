@@ -38,4 +38,4 @@ onContentLanguageApplied((lang) => {
 });
 
 export type { Messages };
-export { fmtDate, fmtDateTime, locale, num } from "./format";
+export { fmtClock, fmtDate, fmtDateTime, locale, num } from "./format";

@@ -16,7 +16,8 @@ import {
   type ThumbWarming,
 } from "./backend";
 import { el } from "./photoUi";
-import { fmtDateTime, jobPhase, num, ui } from "./i18n";
+import { fmtClock, fmtDateTime, jobPhase, num, ui } from "./i18n";
+import { createEtaTracker, estimateEta, recordEtaSample } from "./jobEta";
 
 /**
  * Activity: what the local server is doing, and has done, in one place.
@@ -82,6 +83,12 @@ function clock(ms: number): string {
   const m = Math.floor((seconds % 3600) / 60);
   const s = seconds % 60;
   return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
+}
+
+/** The ETA line under/next to a progress bar, or null while there is nothing reliable to say. */
+export function etaText(estimate: ReturnType<typeof estimateEta>): string | null {
+  if (!estimate) return null;
+  return ui.activity.eta(ui.activity.duration(estimate.remainingMs), fmtClock(new Date(estimate.finishAt)));
 }
 
 /** The album's reload, handed over once at startup like `setArchiveRefresh`. */
@@ -233,7 +240,10 @@ function renderNow(host: HTMLElement, job: JobRecord | null): void {
         </div>
         <span class="activity-run-elapsed"></span>
       </div>
-      <div class="job-phase activity-run-detail"></div>
+      <div class="job-progress-meta">
+        <div class="job-phase activity-run-detail"></div>
+        <span class="job-eta activity-run-eta" hidden></span>
+      </div>
       <div class="job-bar"><div class="job-bar-fill"></div></div>
       <div class="job-signin" hidden></div>
       <pre class="job-log activity-log"></pre>
@@ -242,9 +252,18 @@ function renderNow(host: HTMLElement, job: JobRecord | null): void {
   `);
   box.querySelector(".activity-run-title")!.textContent = jobTitle(job);
   const elapsed = box.querySelector<HTMLElement>(".activity-run-elapsed")!;
+  const etaNode = box.querySelector<HTMLElement>(".activity-run-eta")!;
   const startedAt = Date.parse(job.startedAt);
+  const etaTracker = createEtaTracker();
+  let latestJob = job;
+  const paintEta = () => {
+    const text = latestJob.status === "running" ? etaText(estimateEta(etaTracker, Date.now())) : null;
+    etaNode.hidden = !text;
+    etaNode.textContent = text ?? "";
+  };
   const tickElapsed = () => {
     elapsed.textContent = clock(Number.isFinite(startedAt) ? Date.now() - startedAt : 0);
+    paintEta();
   };
   tickElapsed();
 
@@ -265,6 +284,22 @@ function renderNow(host: HTMLElement, job: JobRecord | null): void {
 
   const paint = (j: JobRecord) => {
     const { phase, done, total } = j.progress;
+    latestJob = j;
+    if (j.status === "running") {
+      const now = Date.now();
+      // First sight of a job that is already under way: anchor its rate at the
+      // recorded start so the ETA is available without waiting a full sample
+      // window after the Activity page opens.
+      if (etaTracker.samples.length === 0 && Number.isFinite(startedAt) && startedAt < now && done > 0) {
+        recordEtaSample(etaTracker, startedAt, phase, 0, total);
+      }
+      recordEtaSample(etaTracker, now, phase, done, total);
+    } else if (j.status !== "queued") {
+      // Finished or cancelled: clear the history so nothing stale can resurface.
+      etaTracker.samples = [];
+      etaTracker.lastDone = 0;
+    }
+    paintEta();
     box.querySelector(".job-phase")!.textContent = `${jobPhase(phase)}${total > 0 ? ` · ${num(done)}/${num(total)}` : ""}`;
     const status = (ui.generate.jobStatus as Partial<Record<string, string>>)[j.status] ?? j.status;
     const badge = box.querySelector<HTMLElement>(".activity-run-badge")!;

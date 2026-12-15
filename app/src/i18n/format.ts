@@ -35,3 +35,8 @@ export function fmtDate(date: Date, options: Intl.DateTimeFormatOptions): string
 export function fmtDateTime(date: Date, options: Intl.DateTimeFormatOptions): string {
   return date.toLocaleString(LOCALE, options);
 }
+
+/** A wall-clock time with hours and minutes, e.g. "15:42" or "3:42 pm" per locale. */
+export function fmtClock(date: Date): string {
+  return date.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit", hour12: false });
+}
