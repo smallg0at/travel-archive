@@ -51,6 +51,7 @@ interface RemoteModel {
   id?: unknown;
   display_name?: unknown;
   loaded?: unknown;
+  quant?: unknown;
   status?: { value?: unknown };
   context_length?: unknown;
 }
@@ -65,12 +66,42 @@ interface LocalModelEntry {
   partial?: unknown;
 }
 
+/**
+ * A Hugging Face style model spec may carry its quantization as a suffix, e.g.
+ * `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_XXS`. Unsloth lists the model itself under
+ * the name without that suffix (`/v1/models` reports the quant separately), so
+ * both spellings have to compare equal. A Windows drive letter (colon before
+ * the first slash) and a `ref:` id are not quant tags.
+ */
+function quantTagFor(model: string): string | null {
+  const trimmed = model.trim();
+  if (!trimmed || trimmed.startsWith("ref:")) return null;
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const lastColon = trimmed.lastIndexOf(":");
+  if (lastColon <= lastSlash + 1 || lastColon === trimmed.length - 1) return null;
+  // Drive paths (`C:\...`) have their colon at index 1, before any separator
+  // after it and before the last slash; nothing else should look like that.
+  if (/^[A-Za-z]:[\\/]/.test(trimmed) && lastSlash > 1) return null;
+  return trimmed.slice(lastColon + 1);
+}
+
+function withoutQuant(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("ref:")) return trimmed;
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const lastColon = trimmed.lastIndexOf(":");
+  if (lastColon > lastSlash && lastColon > 0) return trimmed.slice(0, lastColon);
+  return trimmed;
+}
+
 function namesFor(value: string): string[] {
   const trimmed = value.trim();
   if (!trimmed) return [];
   const parts = trimmed.split(/[\\/]+/).filter(Boolean);
   const base = parts.at(-1) ?? trimmed;
-  return [...new Set([trimmed, base])];
+  const plain = withoutQuant(trimmed);
+  const plainBase = withoutQuant(base);
+  return [...new Set([trimmed, base, plain, plainBase].filter(Boolean))];
 }
 
 function matchesName(value: unknown, model: string): boolean {
@@ -81,7 +112,7 @@ function matchesName(value: unknown, model: string): boolean {
 
 function isLocalRef(value: unknown): value is string {
   if (typeof value !== "string" || !value) return false;
-  return value.startsWith("ref:") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\") || value.startsWith("/");
+  return value.startsWith("ref:") || /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(value);
 }
 
 function isAbortError(error: unknown, signal?: AbortSignal): boolean {
@@ -137,7 +168,7 @@ export function createUnslothLoader(opts: UnslothLoaderOptions): ModelLoader {
     return Array.isArray(body.data) ? (body.data as RemoteModel[]) : [];
   }
 
-  /** Checks /v1/models. A model loaded with a different context is treated as not ready. */
+  /** Checks /v1/models. A model loaded with a different context or quant is treated as not ready. */
   async function checkLoaded(signal?: AbortSignal): Promise<{ loaded: boolean; needsReload: boolean }> {
     const models = await readModels(signal);
     const entry = models.find(
@@ -148,7 +179,10 @@ export function createUnslothLoader(opts: UnslothLoaderOptions): ModelLoader {
     if (!entry) return { loaded: false, needsReload: false };
     const context = typeof entry.context_length === "number" ? entry.context_length : undefined;
     const wrongContext = context !== undefined && context !== maxSeqLength;
-    return { loaded: true, needsReload: wrongContext };
+    const wantedQuant = quantTagFor(opts.model)?.toLowerCase();
+    const loadedQuant = typeof entry.quant === "string" ? entry.quant.toLowerCase() : undefined;
+    const wrongQuant = Boolean(wantedQuant && loadedQuant && wantedQuant !== loadedQuant);
+    return { loaded: true, needsReload: wrongContext || wrongQuant };
   }
 
   /**
@@ -167,10 +201,15 @@ export function createUnslothLoader(opts: UnslothLoaderOptions): ModelLoader {
       if (format && format !== "gguf") return false;
       return matchesName(entry.model_id, opts.model) || matchesName(entry.id, opts.model) || matchesName(entry.display_name, opts.model);
     });
-    const refEntry = local.find((entry) => isLocalRef(entry.id) && entry.id.startsWith("ref:"));
+    const refEntry = local.find((entry) => typeof entry.id === "string" && entry.id.startsWith("ref:"));
     if (refEntry) return refEntry.id as string;
     const pathEntry = local.find((entry) => isLocalRef(entry.id) || isLocalRef(entry.path));
     if (pathEntry) return isLocalRef(pathEntry.id) ? pathEntry.id : (pathEntry.path as string);
+    // A model already cached by Hugging Face in Unsloth (e.g. Qwen4-35B-A3B)
+    // is listed by its repo id with `partial: false`: it is on disk and safe
+    // to load without downloading. Partial entries were excluded above.
+    const cachedEntry = local.find((entry) => typeof entry.id === "string" && entry.id.length > 0);
+    if (cachedEntry) return cachedEntry.id as string;
     throw new Error(
       `Unsloth Desktop has no local GGUF entry for "${opts.model}". Load it once in Unsloth Desktop, or set UNSLOTH_MODEL to its local path.`,
     );
@@ -182,6 +221,11 @@ export function createUnslothLoader(opts: UnslothLoaderOptions): ModelLoader {
       max_seq_length: maxSeqLength,
       n_parallel: parallel,
     };
+    // Keep a `repo:quant` spec on the same quantization the user named, rather
+    // than letting Unsloth pick its default for that repo. `ref:` ids already
+    // point at one concrete GGUF and take no variant.
+    const quantTag = quantTagFor(opts.model);
+    if (quantTag && !target.startsWith("ref:") && !isLocalRef(target)) payload.gguf_variant = quantTag;
     if (extraArgs.length) payload.llama_extra_args = extraArgs;
     if (force) payload.force_reload = true;
     const res = await doFetch(`${root}/v1/load`, {

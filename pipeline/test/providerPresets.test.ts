@@ -62,7 +62,7 @@ describe("the local Unsloth Desktop preset", () => {
     expect(preset!.label).toBe("Local (Unsloth Desktop)");
     expect(preset!.kind).toBe("openai");
     expect(preset!.scope).toBe("local");
-    expect(preset!.baseUrl).toBe("http://127.0.0.1:8888/v1");
+    expect(preset!.baseUrl).toBe("http://127.0.0.1:8925/v1");
     expect(preset!.jsonMode).toBe("prompt");
     expect(preset!.reasoningEffort).toBe("none");
     expect(preset!.model).toBe("unsloth/Qwen3.5-9B-GGUF");

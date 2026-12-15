@@ -171,8 +171,8 @@ const RAW_PRESETS: ProviderPreset[] = [
     batchSize: 4,
   },
   {
-    // Unsloth Desktop exposes an OpenAI-compatible endpoint on local port 8888
-    // (UNSLOTH_DESKTOP_PORT overrides it). It requires an API key created in
+    // Unsloth Desktop exposes an OpenAI-compatible endpoint on local port 8925
+    // (UNSLOTH_BASE_URL overrides it). It requires an API key created in
     // Unsloth's Settings -> API (sk-unsloth-...), stored here as UNSLOTH_API_KEY.
     // Like LM Studio, opt out of response_format's json_object and ask local
     // reasoning models for no extra thinking.
@@ -180,7 +180,7 @@ const RAW_PRESETS: ProviderPreset[] = [
     label: "Local (Unsloth Desktop)",
     kind: "openai",
     scope: "local",
-    baseUrl: "http://127.0.0.1:8888/v1",
+    baseUrl: "http://127.0.0.1:8925/v1",
     model: "unsloth/Qwen3.5-9B-GGUF",
     apiKeyEnv: "UNSLOTH_API_KEY",
     requiresKey: true,

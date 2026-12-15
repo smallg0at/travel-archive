@@ -141,6 +141,97 @@ describe("the Unsloth model loader", () => {
     expect(calls).not.toContain("/v1/load");
   });
 
+  it("matches a repo:quant spec against the loaded model and does not reload when quant and context match", async () => {
+    let loads = 0;
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/models") {
+        return json({
+          data: [
+            { id: "unsloth/Qwen4-35B-A3B-GGUF", quant: "UD-IQ3_XXS", loaded: true, context_length: 8192 },
+            { id: "unsloth/Qwen3.5-9B-GGUF", loaded: false },
+          ],
+        });
+      }
+      if (url.pathname === "/v1/load") {
+        loads++;
+        return json({ loaded: true });
+      }
+      throw new Error(`unexpected ${url.pathname}`);
+    }) as typeof fetch;
+    const loader = createUnslothLoader({
+      baseUrl: "http://unsloth.test/v1",
+      apiKey: "sk-test",
+      model: "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_XXS",
+      fetchImpl,
+    });
+    await loader.ensureLoaded();
+    expect(loads).toBe(0);
+  });
+
+  it("loads a complete Hugging Face cached repo by id with the requested quant variant", async () => {
+    const loads: Record<string, unknown>[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/models") return json({ data: [{ id: "unsloth/Qwen4-35B-A3B-GGUF", loaded: false }] });
+      if (url.pathname === "/api/models/local") {
+        return json({
+          models: [
+            // Same repo, but an incomplete cache entry must never be chosen.
+            { id: "unsloth/Qwen4-35B-A3B-GGUF", model_id: "unsloth/Qwen4-35B-A3B-GGUF", model_format: "unknown", partial: true, source: "hf_cache" },
+            { id: "unsloth/Qwen4-35B-A3B-GGUF", model_id: "unsloth/Qwen4-35B-A3B-GGUF", model_format: "gguf", partial: false, source: "hf_cache" },
+          ],
+        });
+      }
+      if (url.pathname === "/v1/load") {
+        loads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return json({ loaded: true });
+      }
+      throw new Error(`unexpected ${url.pathname}`);
+    }) as typeof fetch;
+    const loader = createUnslothLoader({
+      baseUrl: "http://unsloth.test/v1",
+      apiKey: "sk-test",
+      model: "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_XXS",
+      fetchImpl,
+    });
+    await loader.ensureLoaded();
+    expect(loads).toHaveLength(1);
+    expect(loads[0]).toEqual({
+      model_path: "unsloth/Qwen4-35B-A3B-GGUF",
+      gguf_variant: "UD-IQ3_XXS",
+      max_seq_length: 8192,
+      n_parallel: 2,
+      llama_extra_args: ["--mmproj-offload"],
+    });
+  });
+
+  it("reloads when the loaded model is a different quant than the one named", async () => {
+    let loads = 0;
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/models") {
+        return json({ data: [{ id: "unsloth/Qwen4-35B-A3B-GGUF", quant: "UD-Q4_K_XL", loaded: true, context_length: 8192 }] });
+      }
+      if (url.pathname === "/api/models/local") {
+        return json({ models: [{ id: "unsloth/Qwen4-35B-A3B-GGUF", model_id: "unsloth/Qwen4-35B-A3B-GGUF", model_format: "gguf", partial: false }] });
+      }
+      if (url.pathname === "/v1/load") {
+        loads++;
+        return json({ loaded: true });
+      }
+      throw new Error(`unexpected ${url.pathname}`);
+    }) as typeof fetch;
+    const loader = createUnslothLoader({
+      baseUrl: "http://unsloth.test/v1",
+      apiKey: "sk-test",
+      model: "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ3_XXS",
+      fetchImpl,
+    });
+    await loader.ensureLoaded();
+    expect(loads).toBe(1);
+  });
+
   it("surfaces a failed load with the server's message", async () => {
     const fetchImpl = (async (input: RequestInfo | URL) => {
       const url = new URL(String(input));

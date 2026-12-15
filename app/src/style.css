@@ -5693,7 +5693,6 @@ select option {
 .set-layout .set-card[data-list] > * + * {
   border-top: 1px solid var(--fluent-divider);
 }
-.set-layout .set-card[data-list] > .set-row:hover { background: var(--fluent-row-hover); }
 .set-layout .set-card[data-list] > .set-note {
   margin: 0;
   padding: 12px 14px;
@@ -5703,7 +5702,6 @@ select option {
   padding: 11px 14px;
   transition: background-color 120ms ease;
 }
-.set-layout .set-card[data-list] > .set-check:hover { background: var(--fluent-row-hover); }
 .set-layout .set-card[data-list] > .set-actions { padding: 12px 14px; }
 
 .set-layout .set-box {
@@ -5859,12 +5857,8 @@ select option {
   overflow: hidden;
   transition: background-color 120ms ease;
 }
-.set-provider:hover { background: var(--fluent-row-hover); }
 .set-provider.is-active {
   background: color-mix(in srgb, var(--accent) 5%, var(--fluent-card-bg));
-}
-.set-provider.is-active:hover {
-  background: color-mix(in srgb, var(--accent) 8%, var(--fluent-row-hover));
 }
 .set-provider.is-active::before {
   content: "";
@@ -5942,7 +5936,6 @@ select option {
   color: var(--text);
 }
 .set-layout .set-card[data-list] > .set-acc { background: transparent; }
-.set-layout .set-card[data-list] > .set-acc:hover { background: var(--fluent-row-hover); }
 .set-layout .set-acc + .set-acc { border-top: 1px solid var(--fluent-divider); }
 .set-layout .set-acc-head { gap: 10px; padding: 11px 14px; font-size: 12.5px; }
 .set-layout .set-acc-body { padding: 0 14px; border-top: 1px solid var(--fluent-divider); }
