@@ -633,10 +633,13 @@ export function showSetup(opts: { onDone: () => void }): void {
           <input type="text" class="set-select" placeholder="${ui.settings.localSourcePathPlaceholder}"
             autocomplete="off" spellcheck="false" />
         `);
-        const pathField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
-        const pathLabel = el<HTMLSpanElement>(`<span></span>`);
+        path.id = "setup-local-source-path";
+        const pathField = el<HTMLDivElement>(`<div class="set-scan-field"></div>`);
+        const pathLabel = el<HTMLLabelElement>(`<label for="setup-local-source-path"></label>`);
         pathLabel.textContent = ui.settings.localSourcePath;
-        pathField.append(pathLabel, path);
+        const pathRow = el<HTMLDivElement>(`<div class="set-source-path-row"></div>`);
+        pathRow.appendChild(path);
+        pathField.append(pathLabel, pathRow);
         localSection.appendChild(pathField);
 
         const name = el<HTMLInputElement>(`<input type="text" class="set-select" autocomplete="off" />`);
@@ -659,7 +662,7 @@ export function showSetup(opts: { onDone: () => void }): void {
               if (!name.value.trim()) name.value = selected.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
             });
           });
-          actions.appendChild(choose);
+          pathRow.appendChild(choose);
         }
         const add = el<HTMLButtonElement>(`<button type="button" class="set-btn primary"></button>`);
         add.textContent = ui.settings.localSourceAdd;

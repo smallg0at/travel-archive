@@ -843,10 +843,13 @@ function localSourcesSection(initialSources: LocalSourceOption[]): HTMLElement {
     <input type="text" class="set-select set-source-path" name="local-source-path"
       placeholder="${ui.settings.localSourcePathPlaceholder}" autocomplete="off" spellcheck="false" />
   `);
-  const pathField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
-  const pathLabel = el<HTMLSpanElement>(`<span></span>`);
+  const pathField = el<HTMLDivElement>(`<div class="set-scan-field"></div>`);
+  const pathLabel = el<HTMLLabelElement>(`<label for="local-source-path"></label>`);
   pathLabel.textContent = ui.settings.localSourcePath;
-  pathField.append(pathLabel, addPath);
+  addPath.id = "local-source-path";
+  const pathRow = el<HTMLDivElement>(`<div class="set-source-path-row"></div>`);
+  pathRow.appendChild(addPath);
+  pathField.append(pathLabel, pathRow);
   const nameInput = el<HTMLInputElement>(`<input type="text" class="set-select set-source-name" autocomplete="off" />`);
   const nameField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
   const nameLabel = el<HTMLSpanElement>(`<span></span>`);
@@ -1168,7 +1171,7 @@ function localSourcesSection(initialSources: LocalSourceOption[]): HTMLElement {
       if (!nameInput.value.trim()) nameInput.value = folderName(path);
     });
   });
-  if (window.electronAPI?.selectDirectory) addActions.appendChild(choose);
+  if (window.electronAPI?.selectDirectory) pathRow.appendChild(choose);
   const add = button(ui.settings.localSourceAdd, beginInspect, "primary");
   addActions.appendChild(add);
   body.appendChild(

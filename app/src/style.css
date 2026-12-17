@@ -3394,6 +3394,20 @@ html.desktop-shell #nav-tools {
 .set-source-path,
 .set-source-name { width: 100%; max-width: 460px; }
 .set-source-path { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
+.set-source-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 460px;
+}
+.set-source-path-row > .set-select {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+.set-source-path-row > .set-btn { flex: none; white-space: nowrap; }
 /* The address a phone types is the point of the remote section, so it gets the
    box and the monospace line rather than a row among rows. */
 .set-reach {
@@ -5726,6 +5740,8 @@ select option {
 .set-layout .set-key-field { padding: 2px 0 0; }
 .set-layout .set-source-path,
 .set-layout .set-source-name { width: 100%; max-width: 520px; }
+.set-layout .set-source-path-row { max-width: 520px; }
+.set-layout .set-source-path-row > .set-source-path { width: auto; max-width: none; }
 
 .set-conflict {
   margin: 0;
