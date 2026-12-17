@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { writeFileAtomic } from "./atomicWrite.js";
 import { dataFile } from "./paths.js";
 import { defaultRegistryPath, isSourceId, readRegistry, recordMirrorResult, resolveSource } from "./localSources.js";
+import { hashMirrorText, updateMirrorBaseline } from "./localMirrorState.js";
 
 /**
  * Mirror of a local source's JSON metadata beside its marker:
@@ -26,6 +27,10 @@ function inside(root: string, target: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
+export function mirrorWriteErrorCode(error: unknown): string {
+  return errorCode(error);
+}
+
 function errorCode(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   if (code === "EROFS" || code === "EACCES" || code === "EPERM" || code === "EISDIR") return "read-only";
@@ -47,6 +52,15 @@ async function safeDirectory(sourceDir: string, directory: string): Promise<void
   if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("mirror directory is not a plain folder");
   const actual = await realpath(directory);
   if (!inside(realSource, actual)) throw new Error("mirror directory resolves outside source");
+}
+
+/** Explicit USB-sync write: same path and symlink safety as automatic mirrors, but errors propagate. */
+export async function writeMirrorFileStrict(
+  sourceDir: string,
+  segments: readonly string[],
+  body: string,
+): Promise<void> {
+  await writeMirror(sourceDir, segments, body);
 }
 
 async function writeMirror(sourceDir: string, segments: readonly string[], body: string): Promise<void> {
@@ -99,6 +113,7 @@ export async function mirrorLocalFile(sourceId: string, segments: readonly strin
       return;
     }
     await writeMirror(resolved.absoluteDir, segments, body);
+    await updateMirrorBaseline(sourceId, { [segments.join("/")]: hashMirrorText(body) }).catch(() => {});
     const now = Date.now();
     const previous = persistAt.get(sourceId) ?? 0;
     // Do not rewrite the registry once per shard during the same second.
@@ -155,12 +170,15 @@ export async function mirrorLocalArchive(sourceId: string, options: { force?: bo
     }
     const hostRoot = resolve(dataFile("local", "sources", sourceId));
     const files = await hostJsonFiles(hostRoot);
+    const baseline: Record<string, string> = {};
     for (const rel of files) {
       const segments = rel.split("/");
       if (segments.some((segment) => segment === "." || segment === ".." || /[\\/:]/.test(segment))) continue;
       const body = await readFile(join(hostRoot, ...segments), "utf-8");
       await writeMirror(resolved.absoluteDir, segments, body);
+      baseline[rel] = hashMirrorText(body);
     }
+    await updateMirrorBaseline(sourceId, baseline).catch(() => {});
     const now = new Date().toISOString();
     await recordMirrorResult(sourceId, { mirrorLastWriteAt: now, mirrorBackfilledAt: now, mirrorLastError: null });
   } catch (error) {

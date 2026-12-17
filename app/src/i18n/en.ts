@@ -352,7 +352,45 @@ export const en = {
     localSourcePathPlaceholder: "F:\\Photos",
     localSourceChooseFolder: "Choose folder",
     localSourceAdd: "Add folder",
-    localSourceAddNote: "Registration writes a marker to this folder. It does not scan it.",
+    localSourceAddNote:
+      "Checks this folder first: an existing .travel-archive mirror is imported, otherwise the folder is registered as a new source. No photos are copied and no scan starts.",
+    localSourceUsbChecking: "Checking folder...",
+    localSourceUsbImportPreview: (label: string, months: number, photos: number) =>
+      `Found the index mirror for “${label}”: ${num(months)} months, ${num(photos)} photos. Confirm to import it to this computer. Photos stay on the USB drive and the source name comes from the marker.`,
+    localSourceUsbSyncPreview: (label: string, months: number, photos: number) =>
+      `Found the index mirror for “${label}” (${num(months)} months, ${num(photos)} photos). This source is already registered here. Confirm to sync it with the USB mirror.`,
+    localSourceUsbRegisterPreview:
+      "No .travel-archive mirror found. This folder will be registered as a new local source. Registration writes a marker and does not scan.",
+    localSourceUsbConfirmImport: "Confirm import",
+    localSourceUsbConfirmSync: "Confirm sync",
+    localSourceUsbConfirmRegister: "Confirm add",
+    localSourceUsbImporting: "Importing index mirror...",
+    localSourceUsbSyncing: "Syncing with the USB mirror...",
+    localSourceUsbAdding: "Registering folder...",
+    localSourceUsbImported: (label: string, months: number, photos: number) =>
+      `Imported “${label}”: ${num(months)} months, ${num(photos)} photos. The photos stay on the USB drive.`,
+    localSourceUsbSynced: (label: string, pulled: number, pushed: number, unchanged: number) =>
+      `Synced “${label}”: ${num(pulled)} pulled from the USB drive, ${num(pushed)} written to it, ${num(unchanged)} already in sync.`,
+    localSourceUsbLocalOnly: (count: number) =>
+      `${num(count)} local file(s) were not written back because the mirror is off.`,
+    localSourceUsbMirrorWriteFailed: (detail: string) =>
+      `Some files could not be written to the USB mirror (${detail}). The local index was kept.`,
+    localSourceUsbConflictLead: (count: number) =>
+      `${num(count)} file(s) changed both on this computer and on the USB drive. Nothing was overwritten. Choose which copy to keep.`,
+    localSourceUsbUseLocal: "Use this computer's copy",
+    localSourceUsbUseMirror: "Use the USB copy",
+    localSourceUsbUsingLocal: "Writing this computer's copy to the USB mirror...",
+    localSourceUsbUsingMirror: "Copying the USB copy to this computer...",
+    localSourceUsbInvalidPath: "Enter an absolute folder path.",
+    localSourceUsbDirectoryMissing: "That folder was not found.",
+    localSourceUsbMarkerInvalid: "The source marker in this folder is missing or unreadable.",
+    localSourceUsbMirrorIncomplete: "The .travel-archive mirror in this folder is incomplete.",
+    localSourceUsbMirrorCorrupt: "The .travel-archive mirror in this folder is damaged or not valid archive metadata.",
+    localSourceUsbMirrorUnsupported: "This mirror was written by a newer version of the app.",
+    localSourceUsbMirrorMismatch: "This mirror contains photos from another source.",
+    localSourceUsbMirrorTooLarge: "This mirror is too large to import.",
+    localSourceUsbNotMirror: "This folder no longer contains a usable mirror. Check again.",
+    localSourceUsbMirrorOff: "The mirror is turned off for this source. Turn it on before keeping this computer's copy.",
     localSourceOptionalNote: "Optional. You can add a folder later in Settings.",
     localSourceAdded: "Registered. Start a scan when you are ready.",
     localSourceNone: "No local sources are registered.",

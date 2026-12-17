@@ -335,7 +335,45 @@ export const zhHans: Messages = {
     localSourcePathPlaceholder: "F:\\照片",
     localSourceChooseFolder: "选择文件夹",
     localSourceAdd: "添加文件夹",
-    localSourceAddNote: "注册会在文件夹中写入标记，不会开始扫描。",
+    localSourceAddNote:
+      "先检查目录：已有 .travel-archive 镜像就导入，否则按现有流程注册为新来源。不会复制照片，也不会自动扫描。",
+    localSourceUsbChecking: "正在检查目录...",
+    localSourceUsbImportPreview: (label: string, months: number, photos: number) =>
+      `发现“${label}”的索引镜像：${num(months)} 个月、${num(photos)} 张照片。确认后导入本机索引。照片留在 U 盘，来源名称取自镜像标记。`,
+    localSourceUsbSyncPreview: (label: string, months: number, photos: number) =>
+      `发现“${label}”的索引镜像（${num(months)} 个月、${num(photos)} 张照片）。本机已经注册过这个来源。确认后与 U 盘镜像同步。`,
+    localSourceUsbRegisterPreview:
+      "未发现 .travel-archive 镜像。将按现有流程注册为新的本地来源，写入来源标记，不扫描。",
+    localSourceUsbConfirmImport: "确认导入",
+    localSourceUsbConfirmSync: "确认同步",
+    localSourceUsbConfirmRegister: "确认添加",
+    localSourceUsbImporting: "正在导入索引镜像...",
+    localSourceUsbSyncing: "正在与 U 盘镜像同步...",
+    localSourceUsbAdding: "正在注册文件夹...",
+    localSourceUsbImported: (label: string, months: number, photos: number) =>
+      `已导入“${label}”：${num(months)} 个月、${num(photos)} 张照片。照片仍留在 U 盘。`,
+    localSourceUsbSynced: (label: string, pulled: number, pushed: number, unchanged: number) =>
+      `已同步“${label}”：从 U 盘拉取 ${num(pulled)} 个文件，写回 U 盘 ${num(pushed)} 个，未变化 ${num(unchanged)} 个。`,
+    localSourceUsbLocalOnly: (count: number) =>
+      `本机有 ${num(count)} 个文件未写回，因为该来源的镜像已关闭。`,
+    localSourceUsbMirrorWriteFailed: (detail: string) =>
+      `部分文件未能写入 U 盘镜像（${detail}）。本机索引已保留。`,
+    localSourceUsbConflictLead: (count: number) =>
+      `有 ${num(count)} 个文件在这台电脑和 U 盘上都改过，尚未覆盖任何一方。请选择保留哪一份。`,
+    localSourceUsbUseLocal: "以这台电脑为准",
+    localSourceUsbUseMirror: "以 U 盘为准",
+    localSourceUsbUsingLocal: "正在把本机版本写入 U 盘镜像...",
+    localSourceUsbUsingMirror: "正在把 U 盘版本复制到本机...",
+    localSourceUsbInvalidPath: "请填写完整的文件夹路径。",
+    localSourceUsbDirectoryMissing: "没有找到这个文件夹。",
+    localSourceUsbMarkerInvalid: "这个文件夹里的来源标记缺失或无法读取。",
+    localSourceUsbMirrorIncomplete: "这个文件夹里的 .travel-archive 镜像不完整。",
+    localSourceUsbMirrorCorrupt: "这个文件夹里的 .travel-archive 镜像已损坏或不是有效的归档元数据。",
+    localSourceUsbMirrorUnsupported: "这个镜像由更新版本的应用写入，当前版本无法读取。",
+    localSourceUsbMirrorMismatch: "这个镜像包含其他来源的照片。",
+    localSourceUsbMirrorTooLarge: "镜像太大，无法导入。",
+    localSourceUsbNotMirror: "这个文件夹里已经没有可用的镜像，请重新检查。",
+    localSourceUsbMirrorOff: "该来源的镜像开关已关闭，请先打开再保留本机版本。",
     localSourceOptionalNote: "可选。之后也可以在设置中添加文件夹。",
     localSourceAdded: "已注册。准备好后再手动开始扫描。",
     localSourceNone: "尚未注册本地照片源。",

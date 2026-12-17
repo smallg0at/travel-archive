@@ -5776,6 +5776,15 @@ select option {
   background: var(--fluent-row-bg);
 }
 .set-source-confirm[hidden] { display: none; }
+.set-source-actions .set-btn[hidden] { display: none; }
+.set-source-confirm-actions { padding-top: 2px; }
+.set-source-conflict-list {
+  margin: 4px 0 0;
+  white-space: pre-line;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
 .set-layout .set-source-confirm .set-actions { padding-bottom: 0; }
 .set-switch {
   width: 40px;

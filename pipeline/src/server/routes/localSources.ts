@@ -12,6 +12,7 @@ import {
 } from "../../localSources.js";
 import { invalidateLocalMediaCache } from "../../localMedia.js";
 import { enumerateVolumeRoots } from "../../localVolumes.js";
+import { applyUsbMirror, inspectUsbMirror, UsbMirrorError } from "../../localUsbMirror.js";
 import { json, readJsonBody, type Route } from "../http.js";
 import type { RouteContext } from "./context.js";
 
@@ -152,6 +153,62 @@ export const localSourceRoutes = (ctx: RouteContext): Route[] => {
           const sourceError = error as LocalSourceError;
           if (sourceError.name !== "LocalSourceError") throw error;
           return json(res, sourceError.code === "unknown-source" ? 404 : 400, { error: sourceError.message, code: sourceError.code });
+        }
+      },
+    ],
+    [
+      /^\/sources\/local\/inspect$/,
+      "POST",
+      async (req, res) => {
+        if (localOnly(req, res)) return;
+        const body = await readJsonBody<{ directoryPath?: unknown }>(req);
+        if (typeof body.directoryPath !== "string" || !isAbsolute(body.directoryPath)) {
+          return json(res, 400, { error: "directoryPath must be absolute", code: "invalid-path", detail: "" });
+        }
+        try {
+          return json(res, 200, await inspectUsbMirror(body.directoryPath));
+        } catch (error) {
+          if (error instanceof UsbMirrorError) {
+            return json(res, 400, {
+              error: error.detail || error.code,
+              code: error.code,
+              detail: error.detail,
+            });
+          }
+          throw error;
+        }
+      },
+    ],
+    [
+      /^\/sources\/local\/import$/,
+      "POST",
+      async (req, res) => {
+        if (localOnly(req, res)) return;
+        const body = await readJsonBody<{ directoryPath?: unknown; resolution?: unknown }>(req);
+        if (typeof body.directoryPath !== "string" || !isAbsolute(body.directoryPath)) {
+          return json(res, 400, { error: "directoryPath must be absolute", code: "invalid-path", detail: "" });
+        }
+        if (body.resolution !== undefined && body.resolution !== "local" && body.resolution !== "mirror") {
+          return json(res, 400, { error: "resolution must be local or mirror", code: "invalid-path", detail: "" });
+        }
+        try {
+          const result = await applyUsbMirror(body.directoryPath, {
+            resolution: body.resolution as "local" | "mirror" | undefined,
+          });
+          invalidateLocalMediaCache();
+          return json(res, 200, result);
+        } catch (error) {
+          if (error instanceof UsbMirrorError) {
+            const status = error.code === "sync-conflict" ? 409 : 400;
+            return json(res, status, {
+              error: error.detail || error.code,
+              code: error.code,
+              detail: error.detail,
+              ...(error.conflicts ? { conflicts: error.conflicts } : {}),
+              ...(error.canPreferLocal !== undefined ? { canPreferLocal: error.canPreferLocal } : {}),
+            });
+          }
+          throw error;
         }
       },
     ],

@@ -29,6 +29,9 @@ import {
   startScan,
   listLocalSources,
   registerLocalSource,
+  inspectLocalUsbMirror,
+  importOrSyncLocalUsbMirror,
+  LocalSourceRequestError,
   removeLocalSource,
   renameLocalSource,
   resolveLocalSource,
@@ -43,6 +46,8 @@ import {
   type ScanMode,
   type LocalSourceOption,
   type LocalSourceResolution,
+  type LocalUsbImportResult,
+  type LocalUsbMirrorSummary,
 } from "./backend";
 import { el } from "./photoUi";
 import { icon } from "./icons";
@@ -851,45 +856,324 @@ function localSourcesSection(initialSources: LocalSourceOption[]): HTMLElement {
   const addNote = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
   addNote.textContent = ui.settings.localSourceAddNote;
   const addStatus = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
+  const conflictList = el<HTMLParagraphElement>(`<p class="set-note set-source-conflict-list" hidden></p>`);
+
+  type PendingInspection =
+    | { kind: "register"; directoryPath: string; label: string }
+    | { kind: "import" | "sync"; directoryPath: string; label: string; mirror: LocalUsbMirrorSummary };
+  let pending: PendingInspection | null = null;
+  let lastConflict: LocalSourceRequestError | null = null;
+  let busy = false;
 
   const addActions = el<HTMLDivElement>(`<div class="set-actions set-source-actions"></div>`);
+  const confirmBox = el<HTMLDivElement>(`<div class="set-source-confirm" hidden></div>`);
+  const confirmActions = el<HTMLDivElement>(`<div class="set-actions set-source-confirm-actions"></div>`);
+  confirmBox.appendChild(confirmActions);
+
+  function clearPendingForEdit(): void {
+    if (busy || !pending) return;
+    pending = null;
+    lastConflict = null;
+    choose.hidden = false;
+    add.hidden = false;
+    add.disabled = false;
+    nameField.hidden = false;
+    confirmBox.hidden = true;
+    conflictList.hidden = true;
+    confirmActions.replaceChildren();
+    addStatus.hidden = true;
+  }
+
+  function setConfirmDisabled(disabled: boolean): void {
+    for (const node of confirmActions.querySelectorAll<HTMLButtonElement>("button")) node.disabled = disabled;
+  }
+
+  function cancelPending(): void {
+    if (busy) return;
+    clearPendingForEdit();
+  }
+
+  function usbErrorText(error: unknown): string {
+    if (error instanceof LocalSourceRequestError) {
+      switch (error.code) {
+        case "invalid-path":
+          return ui.settings.localSourceUsbInvalidPath;
+        case "directory-missing":
+          return ui.settings.localSourceUsbDirectoryMissing;
+        case "marker-invalid":
+          return ui.settings.localSourceUsbMarkerInvalid;
+        case "mirror-incomplete":
+          return ui.settings.localSourceUsbMirrorIncomplete;
+        case "mirror-corrupt":
+          return ui.settings.localSourceUsbMirrorCorrupt;
+        case "mirror-unsupported":
+          return ui.settings.localSourceUsbMirrorUnsupported;
+        case "mirror-source-mismatch":
+          return ui.settings.localSourceUsbMirrorMismatch;
+        case "mirror-too-large":
+          return ui.settings.localSourceUsbMirrorTooLarge;
+        case "not-a-mirror":
+          return ui.settings.localSourceUsbNotMirror;
+        case "mirror-disabled":
+          return ui.settings.localSourceUsbMirrorOff;
+        default:
+          return error.message;
+      }
+    }
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  function showAddError(error: unknown): void {
+    addStatus.hidden = false;
+    addStatus.className = "set-progress tone-warn";
+    conflictList.hidden = true;
+    addStatus.textContent = usbErrorText(error);
+  }
+
+  function usbResultText(result: LocalUsbImportResult): string {
+    if (result.action === "imported") {
+      return ui.settings.localSourceUsbImported(result.mirror.label, result.mirror.months, result.mirror.photos);
+    }
+    let text = ui.settings.localSourceUsbSynced(
+      result.source.label,
+      result.pulled,
+      result.pushed,
+      result.unchanged,
+    );
+    if (result.localOnly > 0) text += ` ${ui.settings.localSourceUsbLocalOnly(result.localOnly)}`;
+    if (result.mirrorError) text += ` ${ui.settings.localSourceUsbMirrorWriteFailed(result.mirrorError)}`;
+    return text;
+  }
+
+  function renderConfirmButtons(): void {
+    if (!pending) return;
+    const label =
+      pending.kind === "import"
+        ? ui.settings.localSourceUsbConfirmImport
+        : pending.kind === "sync"
+          ? ui.settings.localSourceUsbConfirmSync
+          : ui.settings.localSourceUsbConfirmRegister;
+    confirmActions.replaceChildren(
+      button(label, () => void confirmPending(), "primary"),
+      button(ui.common.cancel, cancelPending),
+    );
+    setConfirmDisabled(busy);
+  }
+
+  function renderConflictButtons(current: PendingInspection, error: LocalSourceRequestError): void {
+    const nodes: HTMLButtonElement[] = [];
+    if (error.canPreferLocal) {
+      nodes.push(button(ui.settings.localSourceUsbUseLocal, () => void resolveConflict(current, "local"), "primary"));
+    }
+    nodes.push(
+      button(
+        ui.settings.localSourceUsbUseMirror,
+        () => void resolveConflict(current, "mirror"),
+        error.canPreferLocal ? "" : "primary",
+      ),
+    );
+    nodes.push(button(ui.common.cancel, cancelPending));
+    confirmActions.replaceChildren(...nodes);
+    setConfirmDisabled(busy);
+  }
+
+  function renderPreview(): void {
+    if (!pending) return;
+    addPath.value = pending.directoryPath;
+    choose.hidden = true;
+    add.hidden = true;
+    add.disabled = true;
+    confirmBox.hidden = false;
+    conflictList.hidden = true;
+    lastConflict = null;
+    addStatus.hidden = false;
+    addStatus.className = "set-progress";
+    if (pending.kind === "import" || pending.kind === "sync") {
+      nameField.hidden = true;
+      const mirror = pending.mirror;
+      addStatus.textContent =
+        pending.kind === "import"
+          ? ui.settings.localSourceUsbImportPreview(mirror.label, mirror.months, mirror.photos)
+          : ui.settings.localSourceUsbSyncPreview(mirror.label, mirror.months, mirror.photos);
+    } else {
+      nameField.hidden = false;
+      addStatus.textContent = ui.settings.localSourceUsbRegisterPreview;
+    }
+    renderConfirmButtons();
+  }
+
+  function finishSuccess(message: string): void {
+    pending = null;
+    lastConflict = null;
+    busy = false;
+    addPath.value = "";
+    nameInput.value = "";
+    choose.hidden = false;
+    add.hidden = false;
+    add.disabled = false;
+    nameField.hidden = false;
+    confirmBox.hidden = true;
+    conflictList.hidden = true;
+    confirmActions.replaceChildren();
+    addStatus.hidden = false;
+    addStatus.className = "set-progress set-source-usb-result";
+    addStatus.textContent = message;
+    void refreshArchiveSourceOptions();
+    void refreshArchive();
+    void refreshStatus();
+    void refreshSources();
+  }
+
+  function showConflict(current: PendingInspection, error: LocalSourceRequestError): void {
+    pending = current;
+    lastConflict = error;
+    choose.hidden = true;
+    add.hidden = true;
+    add.disabled = true;
+    nameField.hidden = true;
+    confirmBox.hidden = false;
+    addStatus.hidden = false;
+    addStatus.className = "set-progress tone-warn";
+    const conflicts = error.conflicts;
+    addStatus.textContent = ui.settings.localSourceUsbConflictLead(conflicts.length);
+    conflictList.hidden = false;
+    conflictList.textContent =
+      conflicts.slice(0, 6).join("\n") + (conflicts.length > 6 ? `\n+${conflicts.length - 6}` : "");
+    renderConflictButtons(current, error);
+  }
+
+  async function confirmPending(): Promise<void> {
+    if (busy || !pending) return;
+    const current = pending;
+    busy = true;
+    add.disabled = true;
+    setConfirmDisabled(true);
+    conflictList.hidden = true;
+    addStatus.hidden = false;
+    addStatus.className = "set-progress";
+    addStatus.textContent =
+      current.kind === "import"
+        ? ui.settings.localSourceUsbImporting
+        : current.kind === "sync"
+          ? ui.settings.localSourceUsbSyncing
+          : ui.settings.localSourceUsbAdding;
+    try {
+      if (current.kind === "register") {
+        await registerLocalSource(current.directoryPath, nameInput.value.trim() || current.label);
+        finishSuccess(ui.settings.localSourceAdded);
+      } else {
+        const result = await importOrSyncLocalUsbMirror(current.directoryPath);
+        finishSuccess(usbResultText(result));
+      }
+    } catch (error) {
+      if (error instanceof LocalSourceRequestError && error.code === "sync-conflict") {
+        showConflict(current, error);
+      } else {
+        showAddError(error);
+        if (pending) {
+          if (lastConflict) renderConflictButtons(current, lastConflict);
+          else renderConfirmButtons();
+        }
+      }
+    } finally {
+      busy = false;
+      if (pending) {
+        add.disabled = true;
+        setConfirmDisabled(false);
+      } else {
+        add.disabled = false;
+      }
+    }
+  }
+
+  async function resolveConflict(current: PendingInspection, resolution: "local" | "mirror"): Promise<void> {
+    if (busy) return;
+    busy = true;
+    add.disabled = true;
+    setConfirmDisabled(true);
+    addStatus.hidden = false;
+    addStatus.className = "set-progress";
+    addStatus.textContent =
+      resolution === "local" ? ui.settings.localSourceUsbUsingLocal : ui.settings.localSourceUsbUsingMirror;
+    try {
+      const result = await importOrSyncLocalUsbMirror(current.directoryPath, resolution);
+      finishSuccess(usbResultText(result));
+    } catch (error) {
+      if (error instanceof LocalSourceRequestError && error.code === "sync-conflict") {
+        showConflict(current, error);
+      } else {
+        showAddError(error);
+        if (pending && lastConflict) renderConflictButtons(current, lastConflict);
+      }
+    } finally {
+      busy = false;
+      if (pending) {
+        add.disabled = true;
+        setConfirmDisabled(false);
+      } else {
+        add.disabled = false;
+      }
+    }
+  }
+
+  function beginInspect(): void {
+    if (busy) return;
+    const directoryPath = addPath.value.trim();
+    if (!directoryPath) {
+      addStatus.hidden = false;
+      addStatus.className = "set-progress tone-warn";
+      addStatus.textContent = ui.settings.localSourcePathRequired;
+      addPath.focus();
+      return;
+    }
+    pending = null;
+    lastConflict = null;
+    busy = true;
+    add.disabled = true;
+    confirmBox.hidden = true;
+    conflictList.hidden = true;
+    confirmActions.replaceChildren();
+    addStatus.hidden = false;
+    addStatus.className = "set-progress";
+    addStatus.textContent = ui.settings.localSourceUsbChecking;
+    void inspectLocalUsbMirror(directoryPath)
+      .then((result) => {
+        if (result.kind === "register") {
+          pending = { kind: "register", directoryPath, label: nameInput.value.trim() || folderName(directoryPath) };
+        } else {
+          pending = {
+            kind: result.kind,
+            directoryPath,
+            label: result.mirror.label,
+            mirror: result.mirror,
+          };
+        }
+      })
+      .catch((error: unknown) => {
+        pending = null;
+        showAddError(error);
+      })
+      .finally(() => {
+        busy = false;
+        if (pending) renderPreview();
+        else add.disabled = false;
+      });
+  }
+
   const choose = button(ui.settings.localSourceChooseFolder, () => {
     void window.electronAPI?.selectDirectory?.().then((path) => {
       if (!path) return;
+      clearPendingForEdit();
       addPath.value = path;
       if (!nameInput.value.trim()) nameInput.value = folderName(path);
     });
   });
   if (window.electronAPI?.selectDirectory) addActions.appendChild(choose);
-  const add = button(
-    ui.settings.localSourceAdd,
-    () => {
-      const directoryPath = addPath.value.trim();
-      const label = nameInput.value.trim() || folderName(directoryPath);
-      if (!directoryPath) {
-        addStatus.hidden = false;
-        addStatus.textContent = ui.settings.localSourcePathRequired;
-        addPath.focus();
-        return;
-      }
-      add.disabled = true;
-      addStatus.hidden = false;
-      addStatus.textContent = ui.common.starting;
-      void registerLocalSource(directoryPath, label)
-        .then(async () => {
-          addStatus.textContent = ui.settings.localSourceAdded;
-          addPath.value = "";
-          nameInput.value = "";
-          await refreshSources();
-          await refreshArchiveSourceOptions();
-        })
-        .catch((error: Error) => (addStatus.textContent = error.message))
-        .finally(() => (add.disabled = false));
-    },
-    "primary",
-  );
+  const add = button(ui.settings.localSourceAdd, beginInspect, "primary");
   addActions.appendChild(add);
-  body.appendChild(card(pathField, nameField, addNote, addStatus, addActions));
+  body.appendChild(
+    card(pathField, nameField, addNote, addStatus, conflictList, addActions, confirmBox),
+  );
 
   const list = el<HTMLDivElement>(`<div class="set-source-list"></div>`);
   body.appendChild(list);
@@ -919,7 +1203,14 @@ function localSourcesSection(initialSources: LocalSourceOption[]): HTMLElement {
     void refreshSources();
   };
   addPath.addEventListener("input", () => {
+    clearPendingForEdit();
     if (!nameInput.value.trim()) nameInput.value = folderName(addPath.value);
+  });
+  addPath.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      beginInspect();
+    }
   });
   render();
   return s;

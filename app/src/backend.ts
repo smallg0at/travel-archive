@@ -364,6 +364,81 @@ export interface LocalSourceOption {
   mirrorLastError: string | null;
 }
 
+export interface LocalUsbMirrorSummary {
+  sourceId: string;
+  label: string;
+  months: number;
+  photos: number;
+  schemaVersion: number;
+  generatedAt: string | null;
+}
+
+export type LocalUsbInspection =
+  | { kind: "register"; label: string }
+  | { kind: "import" | "sync"; mirror: LocalUsbMirrorSummary };
+
+export interface LocalUsbImportResult {
+  action: "imported" | "synced";
+  source: LocalSourceOption;
+  mirror: LocalUsbMirrorSummary;
+  pulled: number;
+  pushed: number;
+  unchanged: number;
+  localOnly: number;
+  mirrorError: string | null;
+}
+
+export class LocalSourceRequestError extends Error {
+  readonly code: string;
+  readonly detail: string;
+  readonly conflicts: string[];
+  readonly canPreferLocal: boolean;
+
+  constructor(message: string, code: string, detail: string, conflicts: string[], canPreferLocal: boolean) {
+    super(message);
+    this.name = "LocalSourceRequestError";
+    this.code = code;
+    this.detail = detail;
+    this.conflicts = conflicts;
+    this.canPreferLocal = canPreferLocal;
+  }
+}
+
+async function postLocalSourceStrict<T>(path: string, body: unknown): Promise<T> {
+  const res = await apiFetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new LocalSourceRequestError(
+      typeof payload.error === "string" && payload.error ? payload.error : `${res.status} ${res.statusText}`,
+      typeof payload.code === "string" ? payload.code : "request-failed",
+      typeof payload.detail === "string" ? payload.detail : "",
+      Array.isArray(payload.conflicts) ? payload.conflicts.filter((item): item is string => typeof item === "string") : [],
+      payload.canPreferLocal !== false,
+    );
+  }
+  return payload as T;
+}
+
+/** Inspect a folder before adding it. Never writes a marker, index or scan job. */
+export function inspectLocalUsbMirror(directoryPath: string): Promise<LocalUsbInspection> {
+  return postLocalSourceStrict<LocalUsbInspection>("/sources/local/inspect", { directoryPath });
+}
+
+/** Confirm an import from a USB mirror or a sync with the existing host source. */
+export function importOrSyncLocalUsbMirror(
+  directoryPath: string,
+  resolution?: "local" | "mirror",
+): Promise<LocalUsbImportResult> {
+  return postLocalSourceStrict<LocalUsbImportResult>("/sources/local/import", {
+    directoryPath,
+    ...(resolution ? { resolution } : {}),
+  });
+}
+
 export interface LocalSourceLocation {
   volumeRoot: string;
   relativeDir: string;

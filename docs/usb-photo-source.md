@@ -144,7 +144,7 @@
 
 - 每个本地来源注册项新增 `mirror`（默认开启）：除了本机 `data/local/sources/<sourceId>/`，每次本地索引写入（index、月度 shard、home、search、翻译）也会以字节一致的内容原子写入来源目录下的 `.travel-archive/`。只镜像 JSON 元数据，不复制照片和视频；扫描器跳过 `.travel-archive/`。
 - 本机副本仍是权威读源；来源目录只读、写保护、空间不足或离线时，镜像失败不会让本机保存失败，原因记录在注册项的 `mirrorLastError` 并在 Settings 来源卡片显示。来源目录可再次写入后，下一次成功写入清除错误。开关通过 loopback-only `POST /sources/local/mirror` 保存，不改文件、不触发扫描。
-- 从 U 盘镜像恢复本机索引和插入其他电脑的流程留待后续迭代。
+- 从 U 盘镜像导入与同步已于 2026-12-18 实现，见下。
 - 标题栏离线状态点复用 `contentStatus` 的 OneDrive 可用性检查；全部来源只在 OneDrive 与所有本地来源都不可用时显示状态点，单来源视图仍显示该来源自己的离线或歧义状态。提示复用现有 `.server-banner` Toast 样式。
 
 ### 2026-12-15 增量/全量扫描与视频抽样指纹
@@ -163,3 +163,11 @@
 - Unsloth Desktop 只服务一个常驻模型，模型未加载时 `/v1/chat/completions` 返回 400 `No model loaded`。管道现在在任务开始前检查 `/v1/models`：未加载或上下文长度不是 8192 时，从 `/api/models/local` 找到匹配的本地 GGUF 条目（优先 LM Studio 的 `ref:...` id），调用 `/v1/load` 并传 `max_seq_length: 8192`、`n_parallel: 2`、`llama_extra_args: ["--mmproj-offload"]`。不要用 Hub 风格的 `unsloth/Qwen3.5-9B-GGUF` 调用 `/v1/load` 加载本地模型，Unsloth 会把它当仓库 id 并开始下载默认量化（实测触发了 UD-Q4_K_XL 下载）；没有本地条目时 loader 直接报错。
 - 任务进行中模型被卸载或切换时，请求收到 400 `No model loaded` 会自动重新加载并重试同一请求；并发请求共享同一次加载。任务日志会记录 `Loading <model> in Unsloth Desktop...` 与 `<model> loaded in Xs.`，已按正确设置常驻时只检查不重载。
 - 批量失败保护：`captionPhotos` 只在回复无法解析或返回数量与输入不一致时逐张重试；整批被 400/413/422 拒绝时也改为逐张请求，单张失败不再拖垮整批。401/403/404、模型无法加载、网络不可达等系统性错误不会退化成逐张请求。本地分析在连续 3 次系统性失败后以 `Stopped local analysis after 3 consecutive provider failures: ...` 失败收尾，不再刷完整个图库；已完成的照片保留，剩余照片下次继续。provider 的 `prepare` 失败时在发送任何照片前结束任务。
+
+### 2026-12-18 从 U 盘镜像导入与同步
+
+- Settings → 本地来源的“添加文件夹”卡片改为先检查再确认：输入或选择目录后点击“添加文件夹”，只调用 loopback-only `POST /sources/local/inspect` 读取目录，不改注册表、来源标记、U 盘或本机索引，也不创建扫描任务。结果行显示三种分支之一的预览与确认按钮：发现镜像且本机未注册时显示“确认导入”，发现镜像且本机已注册时显示“确认同步”，没有 `.travel-archive` 时按现有流程注册并显示“确认添加”。取消或编辑路径会清除预览；检查使用镜像来源名称时隐藏来源名称输入框，注册普通目录时保留。
+- 镜像检查拒绝缺失来源标记、缺失 `index.json`、缺少月份 shard、JSON 损坏、版本高于当前 schema、照片 ID 或 `sourceId` 不匹配其他来源、不安全的 `relativePath`、超出上限和符号链接。损坏镜像不会退化成普通目录注册。
+- `POST /sources/local/import` 在用户确认后执行。本机未注册时把有效镜像的 JSON 元数据原子导入 `data/local/sources/<sourceId>/`，清理本机未注册遗留的旧 JSON，按来源标记的 `sourceId` 与名称注册，不复制照片、不扫描、不修改 `.travel-archive` 或来源标记。已注册时执行同步。
+- 同步使用本机源目录旁 `.mirror-sync.json` 记录最后一次两边一致的 SHA-256 基线。自动镜像写入（逐文件保存与扫描回填）成功后同步更新基线。同步时只 U 盘改了就拉回本机；只本机改且镜像开关开启就写回 U 盘；两边相同或都改成同一内容则更新基线；镜像开关关闭时本机单边更改只计入 `localOnly` 不写 U 盘。两边改成不同内容时返回 409 `sync-conflict` 和冲突文件列表，不覆盖任何一方，状态行列出文件并提供“以这台电脑为准”或“以 U 盘为准”的行内选择（镜像关闭时只提供 U 盘版本），再次请求带上 `resolution` 才执行。写回 U 盘失败会记录镜像错误并保留本机索引。
+- 真实 App 界面已核对 Settings 卡片、预览和结果行：真实 U 盘来源 `188 个月、6,697 张照片` 的同步预览与“全部未变化”结果，以及合成 U 盘镜像 `1 个月、1 张照片` 的导入预览与导入结果。测试夹具已清理，`F test` 仍为唯一注册来源，18419 服务保持空闲。截图保存在 `private/ui-usb-sync-preview.png`、`private/ui-usb-sync-result.png`、`private/ui-usb-import-preview.png`、`private/ui-usb-import-result.png`、`private/ui-usb-add-card.png`。
