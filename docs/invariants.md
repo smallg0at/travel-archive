@@ -770,3 +770,19 @@ Three rules follow from that sentence, and each was a bug before 2026-11-25:
 The asymmetry that remains on purpose: `search.json` leaves withheld screenshots
 out, so a guest can find them by browsing a month but not by searching. That is
 the owner's timeline, not an oversight.
+
+## A composed archive view is not a mirror file
+
+The archive is now OneDrive plus registered local sources. `source=all` (the
+default) is composed **in the server's memory** by `/archive/local/view/…?source=…`
+and is never written to disk: there is no `data/index.json` that means "all".
+Offline, only `source=onedrive` (the OneDrive mirror) and `source=local:<id>`
+(`data/local/sources/<id>/…`) can be read; anything that falls back to
+`data/index.json` for `all` is presenting the cloud alone as the combined view.
+A local photo's id is `local:<sourceId>:<relative path>` and is used verbatim —
+never shortened to `pNNNN` or rewritten by the Graph-id alias fallback. A
+composite day keeps each source's own text in `DayRecord.sourceGroups`; a local
+trip must read its own group or it shows OneDrive's summary under a local trip.
+`X-OneDrive-Archive-State` / `X-Local-Archive-State: unavailable` on a 200 means
+the answer is partial, and a reader that ignores the headers reports a loss as
+completeness. (2026-12-21, when `integrations/dsh` moved to the unified view.)

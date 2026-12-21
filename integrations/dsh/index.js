@@ -12,17 +12,20 @@
  * directory outward, which lands inside `app.asar`, which the ESM linker cannot
  * enter. Plain JS with `node:` built-ins is the shape that loads.
  *
- * **Why everything falls back to `pipeline/data`.** With no server running the
- * mirror holds identical bytes (a save writes local first), so the tools keep
- * answering — labelled, never silently — instead of failing shut. What the
- * mirror cannot answer (the job table, `/health`) says so and names the command
- * that starts the server.
+ * **Why it falls back to a mirror.** With no server running the archive's data
+ * directory (the installed app's `%APPDATA%\Photo Archive\data`, or a checkout's
+ * `pipeline/data`) holds the per-source mirror files, so `source=onedrive` and
+ * `source=local:<id>` keep answering — labelled, never silently — instead of
+ * failing shut. The combined `all` view exists only in the server's memory and is
+ * refused offline. What the mirror cannot answer (the job table, `/health`) says
+ * so and names how to start the server.
  *
  * Read-only on purpose: every route used here is a GET, no job is ever started
- * (`analyze` spends money), and nothing writes. `grep -nE 'method|POST|PUT|PATCH|DELETE'`
- * over this file finds no request that could change the archive.
+ * (`analyze` spends money), and nothing writes — a grep for the write verbs in
+ * this file finds none, only this comment's own history of the rule.
  */
 
+import { existsSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,10 +38,29 @@ export const inject = ['tools']
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 
-/** The mirror's default home, used when nothing points at it explicitly. */
-const DEFAULT_DATA_DIR = join(MODULE_DIR, '..', '..', 'pipeline', 'data')
+/** Where a source checkout keeps its mirror, used when the installed app has none. */
+const DEV_DATA_DIR = join(MODULE_DIR, '..', '..', 'pipeline', 'data')
 
-const START_HINT = 'start it: npm run build -w pipeline && npm run serve -w pipeline'
+/**
+ * The mirror to read when nothing is configured.
+ *
+ * The installed app writes to `%APPDATA%\Photo Archive\data` (the dev server in
+ * the repo uses `pipeline/data`, a different home). Prefer the installed home
+ * when it exists; a machine that only runs from source falls back to the repo.
+ */
+function defaultDataDir() {
+  const appData = process.env.APPDATA
+  if (appData) {
+    const installed = join(appData, 'Photo Archive', 'data')
+    if (existsSync(installed)) return installed
+  }
+  return DEV_DATA_DIR
+}
+
+const DEFAULT_DATA_DIR = defaultDataDir()
+
+const START_HINT =
+  'start it: open the Photo Archive app (its local server listens on 18419); a dev server only: npm run build -w pipeline && npm run serve -w pipeline (that one reads the repo\'s pipeline/data, not the installed app\'s home)'
 
 /** The schema this file was written against; a newer index is reported, not trusted. */
 const KNOWN_SCHEMA_VERSION = 14
@@ -154,22 +176,139 @@ function remember(key, entry) {
   }
 }
 
+/* --- sources and view routes --------------------------------------------- */
+
+/** A local source id, as the server validates it (`localSources.ts`). */
+const SOURCE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/
+
 /**
- * Where a route's bytes live under `pipeline/data`, or `null` when the answer is
- * the server's alone to give.
+ * The archive view a tool call reads.
  *
- * The mapping is the mirror's own layout (`pipeline/data/index.json`,
- * `photos/<month>.json`, `i18n/<lang>/…`), which is what makes the offline
- * fallback possible at all.
+ * `all` is the server's default and what the desktop app shows: OneDrive plus
+ * every registered local source, composed in memory by the server. `onedrive`
+ * is the cloud-only view (the legacy behaviour), `local:<sourceId>` a single
+ * registered local source (a USB mirror or folder). An unknown shape is a usage
+ * error, never a silent fallback to another view.
+ */
+function sourceOf(value) {
+  if (value === undefined || value === null || value === '') return 'all'
+  if (value === 'all' || value === 'onedrive') return value
+  if (typeof value === 'string' && value.startsWith('local:') && SOURCE_ID_RE.test(value.slice('local:'.length))) {
+    return value
+  }
+  throw new ArchiveError(
+    'usage',
+    `source must be "all", "onedrive", or "local:<sourceId>" — got ${JSON.stringify(value)}. Call archive_status for the registered local sources.`,
+  )
+}
+
+/** Query string appended to every composite-view route, `all` included. */
+function sourceQuery(source) {
+  return `?source=${encodeURIComponent(source)}`
+}
+
+function viewIndex(source) {
+  return `/archive/local/view/index${sourceQuery(source)}`
+}
+function viewSearch(source) {
+  return `/archive/local/view/search${sourceQuery(source)}`
+}
+function viewShard(source, month) {
+  return `/archive/local/view/shard/${month}${sourceQuery(source)}`
+}
+function viewI18nIndex(source, lang) {
+  return `/archive/local/view/i18n/${lang}/index${sourceQuery(source)}`
+}
+function viewI18nShard(source, lang, month) {
+  return `/archive/local/view/i18n/${lang}/shard/${month}${sourceQuery(source)}`
+}
+
+/**
+ * Refuse a local source id the server's registry does not know, naming the ones
+ * it does. Offline the registry cannot be read, so this does nothing and the
+ * mirror read reports what it could not find.
+ */
+async function checkSource(source) {
+  if (!source.startsWith('local:')) return
+  const id = source.slice('local:'.length)
+  let registry
+  try {
+    registry = (await readJson('/sources/local')).data
+  } catch (error) {
+    if (error instanceof ArchiveError && error.kind === 'offline') return
+    throw error
+  }
+  const sources = Array.isArray(registry?.sources) ? registry.sources : []
+  if (!sources.some((entry) => entry?.sourceId === id)) {
+    const known = sources.length
+      ? sources.map((entry) => `${entry.label} (local:${entry.sourceId})`).join('; ')
+      : 'none registered'
+    throw new ArchiveError('usage', `Unknown local source "${id}". Known sources: ${known}.`)
+  }
+}
+
+/** Registered local sources as the model may see them: no machine paths. */
+async function listSources() {
+  const registry = (await readJson('/sources/local')).data
+  const sources = Array.isArray(registry?.sources) ? registry.sources : []
+  return sources.map((entry) => ({
+    sourceId: typeof entry.sourceId === 'string' ? entry.sourceId : '',
+    label: typeof entry.label === 'string' ? entry.label : '',
+    lastFullScanAt: typeof entry.lastFullScanAt === 'string' ? entry.lastFullScanAt : null,
+    mirror: entry.mirror === true,
+  }))
+}
+
+/**
+ * Where a route's bytes live under the archive's data directory, or `null` when
+ * the answer is the server's alone to give.
+ *
+ * The new `/archive/local/view/*` routes are the server's unified view. Offline:
+ * `source=onedrive` reads the OneDrive mirror (`index.json`, `photos/…`),
+ * `source=local:<id>` reads that source's own mirror (`local/sources/<id>/…`),
+ * and `source=all` has no file at all — it is composed in memory and only the
+ * server can do it. The legacy `/archive/*` routes map to the OneDrive mirror
+ * (they always meant OneDrive).
  */
 function mirrorPath(route) {
-  if (route === '/archive/index') return ['index.json']
-  if (route === '/archive/search') return ['search.json']
-  let m = /^\/archive\/shard\/(\d{4}-\d{2})$/.exec(route)
+  const url = new URL(route, 'http://localhost')
+  const path = url.pathname
+  const source = url.searchParams.get('source')
+  const localDir = (id) => ['local', 'sources', id]
+
+  if (path === '/archive/local/view/index' || path === '/archive/local/view/search' || path === '/archive/local/view/home') {
+    const file = path.endsWith('/index') ? 'index.json' : path.endsWith('/search') ? 'search.json' : 'home.json'
+    if (source === 'onedrive') return [file]
+    if (typeof source === 'string' && source.startsWith('local:')) return [...localDir(source.slice('local:'.length)), file]
+    return null
+  }
+  let m = /^\/archive\/local\/view\/shard\/(\d{4}-\d{2})$/.exec(path)
+  if (m) {
+    if (source === 'onedrive') return ['photos', `${m[1]}.json`]
+    if (typeof source === 'string' && source.startsWith('local:')) return [...localDir(source.slice('local:'.length)), 'photos', `${m[1]}.json`]
+    return null
+  }
+  m = /^\/archive\/local\/view\/i18n\/([\w-]+)\/index$/.exec(path)
+  if (m) {
+    if (source === 'onedrive') return ['i18n', m[1], 'index.json']
+    if (typeof source === 'string' && source.startsWith('local:')) return [...localDir(source.slice('local:'.length)), 'i18n', m[1], 'index.json']
+    return null
+  }
+  m = /^\/archive\/local\/view\/i18n\/([\w-]+)\/shard\/(\d{4}-\d{2})$/.exec(path)
+  if (m) {
+    if (source === 'onedrive') return ['i18n', m[1], 'photos', `${m[2]}.json`]
+    if (typeof source === 'string' && source.startsWith('local:')) return [...localDir(source.slice('local:'.length)), 'i18n', m[1], 'photos', `${m[2]}.json`]
+    return null
+  }
+
+  // Legacy routes: they always meant OneDrive, and the server still serves them.
+  if (path === '/archive/index') return ['index.json']
+  if (path === '/archive/search') return ['search.json']
+  m = /^\/archive\/shard\/(\d{4}-\d{2})$/.exec(path)
   if (m) return ['photos', `${m[1]}.json`]
-  m = /^\/archive\/i18n\/([\w-]+)\/index$/.exec(route)
+  m = /^\/archive\/i18n\/([\w-]+)\/index$/.exec(path)
   if (m) return ['i18n', m[1], 'index.json']
-  m = /^\/archive\/i18n\/([\w-]+)\/shard\/(\d{4}-\d{2})$/.exec(route)
+  m = /^\/archive\/i18n\/([\w-]+)\/shard\/(\d{4}-\d{2})$/.exec(path)
   if (m) return ['i18n', m[1], 'photos', `${m[2]}.json`]
   return null
 }
@@ -240,7 +379,16 @@ async function readJson(route) {
           `GET ${route} → HTTP 200 but the body is not JSON (content-type: ${type || 'none'}; ${describeNet(error)}). Not reading the mirror instead: the server is answering, and its answer is wrong.`,
         )
       }
-      const entry = { data, source: 'server', at: Date.now(), bytes: Number(res.headers.get('content-length')) || roughBytes(data) }
+      // Partial answers: the server returns what it could read and marks the
+      // sources it could not. A 200 is not "all is well" when one of these is set.
+      const warnings = []
+      if (res.headers.get('x-onedrive-archive-state') === 'unavailable') {
+        warnings.push('⚠ OneDrive archive is unavailable right now — this answer holds only the sources that could be read (local sources, or nothing).')
+      }
+      if (res.headers.get('x-local-archive-state') === 'unavailable') {
+        warnings.push('⚠ A local archive source is unavailable right now — this answer holds only the sources that could be read (OneDrive, or the local sources that are online).')
+      }
+      const entry = { data, source: 'server', at: Date.now(), bytes: Number(res.headers.get('content-length')) || roughBytes(data), warnings }
       connectFailures.delete(CFG.baseUrl)
       remember(key, entry)
       return entry
@@ -253,6 +401,13 @@ async function readJson(route) {
 
   const rel = mirrorPath(route)
   if (!rel) {
+    const parsed = new URL(route, 'http://localhost')
+    if (parsed.pathname.startsWith('/archive/local/view/') && parsed.searchParams.get('source') === 'all') {
+      throw new ArchiveError(
+        'offline',
+        `The server is not running (${offlineReason}). The combined view (source=all: OneDrive + every local source) exists only in the server's memory and cannot be composed offline.\n  Pass source=onedrive to read the OneDrive mirror, or source=local:<sourceId> for a mirrored local source.\n  ${START_HINT}`,
+      )
+    }
     throw new ArchiveError(
       'offline',
       `GET ${route} has no mirror file — ${CFG.baseUrl} is not running (${offlineReason}).\n  ${START_HINT}`,
@@ -263,22 +418,48 @@ async function readJson(route) {
   try {
     const text = await readFile(path, 'utf8')
     const data = JSON.parse(text)
-    const entry = { data, source: 'mirror', at: Date.now(), bytes: Buffer.byteLength(text) }
+    const entry = { data, source: 'mirror', at: Date.now(), bytes: Buffer.byteLength(text), warnings: [] }
     remember(key, entry)
     return entry
   } catch (error) {
     const why = error && typeof error.code === 'string' ? `${error.code} (${error.message.split('\n')[0]})` : String(error?.message ?? error)
+    const wantedSource = new URL(route, 'http://localhost').searchParams.get('source')
+    const localHint = typeof wantedSource === 'string' && wantedSource.startsWith('local:')
+      ? '\n  (the local-source registry is read from /sources/local and cannot be read while the server is offline)'
+      : ''
     throw new ArchiveError(
       'offline',
-      `${CFG.baseUrl} is not running (${offlineReason}) and the mirror file cannot be read either.\n  mirror: ${path}\n  reason: ${why}\n  ${START_HINT}`,
+      `${CFG.baseUrl} is not running (${offlineReason}) and the mirror file cannot be read either.\n  mirror: ${path}\n  reason: ${why}${localHint}\n  ${START_HINT}`,
     )
   }
 }
 
 /** The banner every fallback result carries, so no answer pretends to be live. */
 function banner(entry) {
-  if (entry.source !== 'mirror') return ''
-  return `⚠ The server is not running (${CFG.baseUrl}), so this comes from the pipeline/data mirror and may lag OneDrive. ${START_HINT}`
+  const parts = []
+  if (entry.source === 'mirror') {
+    parts.push(`⚠ The server is not running (${CFG.baseUrl}), so this comes from the mirror at ${CFG.dataDir} and may lag OneDrive. ${START_HINT}`)
+  }
+  for (const warning of entry.warnings ?? []) {
+    if (!parts.includes(warning)) parts.push(warning)
+  }
+  return parts.join('\n')
+}
+
+/** Banner lines from several entries, without repeating a line two of them carry. */
+function banners(...entries) {
+  const seen = new Set()
+  const out = []
+  for (const entry of entries) {
+    if (!entry) continue
+    for (const line of banner(entry).split('\n')) {
+      if (line && !seen.has(line)) {
+        seen.add(line)
+        out.push(line)
+      }
+    }
+  }
+  return out
 }
 
 /** True when the index is newer than this file understands. */
@@ -360,7 +541,10 @@ function joinParts(parts, separator = ' · ') {
  * printed in full rather than given a misleading alias.
  */
 function aliasOf(id) {
-  const short = typeof id === 'string' ? /!(\d+)$/.exec(id) : null
+  // Only a Graph id has the `!<digits>` suffix worth shortening. A local id is
+  // `local:<sourceId>:<relative path>` and is passed through verbatim.
+  if (typeof id !== 'string' || id.startsWith('local:')) return id
+  const short = /!(\d+)$/.exec(id)
   return short ? `p${short[1]}` : id
 }
 
@@ -421,17 +605,34 @@ function isMonth(value) {
 const translationCache = new Map()
 
 async function translationsFor(lang, route) {
-  const key = `${CFG.dataDir}|${lang}|${route}`
+  const key = `${CFG.baseUrl}|${CFG.dataDir}|${lang}|${route}`
   const hit = translationCache.get(key)
   if (hit && Date.now() - hit.at < CFG.cacheTtlMs) return hit
   const entry = await readJson(route)
-  const file = entry.data ?? {}
-  const table = {
-    entries: file.entries ?? {},
-    owner: file.owner ?? {},
-    tripOwner: file.tripOwner ?? {},
+  const data = entry.data ?? {}
+  const table = { entries: {}, owner: {}, tripOwner: {} }
+  const merge = (file) => {
+    if (!file || typeof file !== 'object') return
+    for (const [k, v] of Object.entries(file.entries ?? {})) if (!(k in table.entries)) table.entries[k] = v
+    for (const [k, v] of Object.entries(file.owner ?? {})) if (!(k in table.owner)) table.owner[k] = v
+    for (const [k, v] of Object.entries(file.tripOwner ?? {})) if (!(k in table.tripOwner)) table.tripOwner[k] = v
   }
-  const wrapped = { ...table, source: entry.source, at: Date.now() }
+  // Composite views (`all`, `onedrive`) return `{ onedrive, locals }`; a single
+  // local source returns one TranslationFile. Merge into one lookup table keyed
+  // by textKey, with local trip ids prefixed as the composite index names them.
+  if (data && typeof data === 'object' && ('onedrive' in data || 'locals' in data)) {
+    merge(data.onedrive)
+    for (const [sourceId, file] of Object.entries(data.locals ?? {})) {
+      for (const [k, v] of Object.entries(file?.tripOwner ?? {})) {
+        const prefixed = k.startsWith('local:') ? k : `local:${sourceId}:${k}`
+        if (!(prefixed in table.tripOwner)) table.tripOwner[prefixed] = v
+      }
+      merge(file)
+    }
+  } else {
+    merge(data)
+  }
+  const wrapped = { ...table, source: entry.source, warnings: entry.warnings ?? [], at: Date.now() }
   translationCache.set(key, wrapped)
   return wrapped
 }
@@ -491,17 +692,29 @@ function languagesOf(index) {
  */
 async function existingLanguages(index) {
   const langs = new Set(languagesOf(index).available)
+  const roots = [join(CFG.dataDir, 'i18n')]
+  // Local sources keep their translations beside their own mirror files.
   try {
-    const entries = await readdir(join(CFG.dataDir, 'i18n'), { withFileTypes: true })
+    const entries = await readdir(join(CFG.dataDir, 'local', 'sources'), { withFileTypes: true })
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue
-      // A directory left behind by a half-finished translation is not a language:
-      // it would pass the existence check and then answer every lookup with
-      // nothing, which reads as "this archive says nothing about that".
-      if (await holdsTranslation(join(CFG.dataDir, 'i18n', entry.name))) langs.add(entry.name)
+      if (entry.isDirectory()) roots.push(join(CFG.dataDir, 'local', 'sources', entry.name, 'i18n'))
     }
   } catch {
-    // No mirror (or no i18n directory): the index is all there is to go on.
+    // No local sources mirror here.
+  }
+  for (const root of roots) {
+    try {
+      const entries = await readdir(root, { withFileTypes: true })
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue
+        // A directory left behind by a half-finished translation is not a language:
+        // it would pass the existence check and then answer every lookup with
+        // nothing, which reads as "this archive says nothing about that".
+        if (await holdsTranslation(join(root, entry.name))) langs.add(entry.name)
+      }
+    } catch {
+      // No mirror for this root: the other roots and the index are all there is.
+    }
   }
   return [...langs].sort()
 }
@@ -543,7 +756,8 @@ async function checkLang(index, lang) {
 
 /* --- tool 1: status ------------------------------------------------------ */
 
-async function runStatus() {
+async function runStatus({ source: sourceArg } = {}) {
+  const source = sourceOf(sourceArg)
   const out = []
   let health = null
   let status = null
@@ -554,20 +768,31 @@ async function runStatus() {
   } catch (error) {
     if (!(error instanceof ArchiveError) || error.kind !== 'offline') throw error
     online = false
-    out.push(`⚠ The server is not running (${CFG.baseUrl}). These numbers come from the pipeline/data mirror and may lag OneDrive.`, START_HINT)
   }
 
-  let index = null
+  await checkSource(source)
+
   let indexEntry = null
-  // No catch: the health call above has already decided whether this archive is
-  // reachable at all, so a failure here is the answer, not something to absorb.
-  indexEntry = await readJson('/archive/index')
-  index = indexEntry.data
+  let index = null
+  if (online) {
+    indexEntry = await readJson(viewIndex(source))
+    index = indexEntry.data ?? {}
+  } else if (source === 'all') {
+    // The combined view lives in the server's memory; offline the honest answer
+    // is the OneDrive mirror, labelled, never presented as `all`.
+    out.push('⚠ The server is not running, so the combined view (OneDrive + local sources) cannot be composed: this is the OneDrive mirror only, and local sources are not included.', START_HINT)
+    indexEntry = await readJson(viewIndex('onedrive'))
+    index = indexEntry.data ?? {}
+  } else {
+    indexEntry = await readJson(viewIndex(source))
+    index = indexEntry.data ?? {}
+  }
+  out.push(...banners(indexEntry))
 
   const warning = schemaWarning(index)
   if (warning) out.push(warning)
   if (indexEntry && indexEntry.source === 'mirror' && online) {
-    out.push(`⚠ /archive/index was read from the mirror while the server answered other routes (${CFG.baseUrl}) — the mirror may lag.`)
+    out.push(`⚠ ${viewIndex(source)} was read from the mirror while the server answered other routes (${CFG.baseUrl}) — the mirror may lag.`)
   }
 
   const months = Array.isArray(index?.months) ? index.months : []
@@ -579,6 +804,7 @@ async function runStatus() {
   const analyzableTotal = months.reduce((n, m) => n + (Number(m.representativeCount) || 0), 0)
   const daysTotal = sections.reduce((n, s) => n + (Array.isArray(s.days) ? s.days.length : 0), 0)
   const span = months.length ? `${months[0].month} → ${months[months.length - 1].month}` : 'no months'
+  const viewLabel = source === 'all' ? 'all (OneDrive + local sources)' : source === 'onedrive' ? 'onedrive only' : source
 
   if (online) {
     const totals = status?.totals ?? {}
@@ -594,14 +820,32 @@ async function runStatus() {
       `index built ${stamp(index?.generatedAt)}`,
     ]))
     out.push(joinParts([
-      `photos ${number(totals.photos ?? photoTotal)}`,
-      `analyzed ${number(totals.analyzed ?? analyzedTotal)}`,
-      `analyzable ${number(totals.analyzable ?? analyzableTotal)}`,
-      `days ${number(totals.days ?? daysTotal)}`,
-      `sections ${number(totals.sections ?? sections.length)}`,
-      `months ${number((status?.months ?? months).length)} (${span})`,
+      `view ${viewLabel}`,
+      `photos ${number(photoTotal)}`,
+      `analyzed ${number(analyzedTotal)}`,
+      `analyzable ${number(analyzableTotal)}`,
+      `days ${number(daysTotal)}`,
+      `sections ${number(sections.length)}`,
+      `months ${number(months.length)} (${span})`,
     ]))
+    if (source !== 'onedrive') {
+      out.push(`OneDrive only (/archive/status): photos ${number(totals.photos)} · analyzed ${number(totals.analyzed)} · days ${number(totals.days)} · sections ${number(totals.sections)}`)
+    }
     out.push(`translations: source ${langs.source}, available ${available.length ? available.join(', ') : 'none'}`)
+    let sources = []
+    try {
+      sources = await listSources()
+    } catch (error) {
+      if (!(error instanceof ArchiveError) || error.kind !== 'offline') throw error
+    }
+    if (sources.length) {
+      out.push(`local sources (${sources.length}):`)
+      for (const entry of sources) {
+        out.push(`  ${entry.label} (local:${entry.sourceId}) · last full scan ${stamp(entry.lastFullScanAt)} · mirror ${entry.mirror ? 'yes' : 'no'}`)
+      }
+    } else {
+      out.push('local sources: none registered')
+    }
     const running = health?.running
     out.push(running ? `running: ${describeJob(running)}` : 'running: none (one job at a time)')
     const last = health?.lastFinished
@@ -613,6 +857,7 @@ async function runStatus() {
       `mirror ${CFG.dataDir}`,
     ]))
     out.push(joinParts([
+      `view ${source === 'all' ? 'onedrive mirror only (local sources not included offline)' : viewLabel}`,
       `photos ${number(photoTotal)}`,
       `analyzed ${number(analyzedTotal)}`,
       `analyzable ${number(analyzableTotal)}`,
@@ -621,7 +866,8 @@ async function runStatus() {
       `months ${number(months.length)} (${span})`,
     ]))
     out.push(`translations: source ${langs.source}, available ${available.length ? available.join(', ') : 'none'}`)
-    out.push('running: unknown without the server — the job table lives in its memory. History is in pipeline/data/jobs (<archive_jobs> reads it off disk when offline).')
+    out.push('local sources: unknown while the server is offline (the registry is read from /sources/local)')
+    out.push('running: unknown without the server — the job table lives in its memory. History is in the data directory under jobs (<archive_jobs> reads it off disk when offline).')
     const tail = await readTail(join(CFG.dataDir, 'serve.log'), 600)
     if (tail) out.push('', 'serve.log (last lines):', tail)
   }
@@ -681,7 +927,7 @@ const MONTH_SCOPE_HINT = `Pass month=YYYY-MM, or from=/to= spanning at most ${LA
  * month shards (original capitalisation) plus that month's translation file, and
  * is bounded to a year of months so one call cannot pull the whole library.
  */
-async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief }) {
+async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief, source: sourceArg }) {
   const needle = typeof q === 'string' ? q.trim() : ''
   if (!needle) throw new ArchiveError('usage', 'archive_search needs q — a word from a caption, a tag, a place, or a date (YYYY-MM-DD).')
 
@@ -697,9 +943,12 @@ async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief 
     }
     order = sort
   }
-  const searchEntry = await readJson('/archive/search')
+  const source = sourceOf(sourceArg)
+  await checkSource(source)
+  const searchEntry = await readJson(viewSearch(source))
   const search = searchEntry.data ?? {}
-  const index = (await readJson('/archive/index')).data ?? {}
+  const indexEntry = await readJson(viewIndex(source))
+  const index = indexEntry.data ?? {}
   const language = await checkLang(index, lang)
   const low = needle.toLowerCase()
   const prefix = typeof search.idPrefix === 'string' ? search.idPrefix : ''
@@ -720,8 +969,7 @@ async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief 
     }
   }
 
-  const out = []
-  out.push(banner(searchEntry))
+  const out = banners(searchEntry, indexEntry)
 
   // A trip name is the shortest path to a whole story, so it is offered first.
   const tripHits = trips.filter((t) => Array.isArray(t) && typeof t[1] === 'string' && t[1].toLowerCase().includes(low))
@@ -734,6 +982,7 @@ async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief 
   let scanned = 0
   let translatedCount = 0
   let withheldCount = 0
+  const extraBanners = []
 
   if (!language) {
     const monthFilter = isMonth(month) ? month : null
@@ -757,11 +1006,13 @@ async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief 
   } else {
     const scope = languageMonths({ month, from, to })
     for (const m of scope) {
+      let shardEntry
       let shard
       let table
       try {
-        shard = (await readJson(`/archive/shard/${m}`)).data ?? {}
-        table = await translationsFor(language, `/archive/i18n/${language}/shard/${m}`)
+        shardEntry = await readJson(viewShard(source, m))
+        shard = shardEntry.data ?? {}
+        table = await translationsFor(language, viewI18nShard(source, language, m))
       } catch (error) {
         // A month with no translation file yet is normal (404) and costs only
         // the translation; a 403, a 421 or a 500 is not, and swallowing it would
@@ -769,6 +1020,7 @@ async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief 
         if (error instanceof ArchiveError && error.kind === 'server' && error.status === 404) continue
         throw error
       }
+      for (const line of banners(shardEntry)) if (!out.includes(line) && !extraBanners.includes(line)) extraBanners.push(line)
       for (const [id, photo] of Object.entries(shard.photos ?? {})) {
         const date = typeof photo?.takenAt === 'string' ? photo.takenAt.slice(0, 10) : ''
         if (isDate(from) && date < from) continue
@@ -805,8 +1057,9 @@ async function runSearch({ q, month, from, to, lang, limit, offset, sort, brief 
     : `${language} over ${languageMonths({ month, from, to }).length} month(s)`
 
   const more = found.length > skip + page.length
+  for (const line of extraBanners) if (!out.includes(line)) out.unshift(line)
   out.push(
-    `search "${needle}" in ${scopeText} · ${found.length} hit(s) · ${order === 'newest' ? 'newest first' : 'oldest first'}${more || skip > 0 ? `, showing ${page.length} from offset ${number(skip)}` : ''} · ${terse ? 'brief' : language ? `lang ${language}` : 'lang original'} · scanned ${number(scanned)} photo(s)${withheldCount > 0 ? ` · ${number(withheldCount)} kept out (withheld screenshot or sensitive)` : ''}`,
+    `search "${needle}" in ${scopeText} · source ${source} · ${found.length} hit(s) · ${order === 'newest' ? 'newest first' : 'oldest first'}${more || skip > 0 ? `, showing ${page.length} from offset ${number(skip)}` : ''} · ${terse ? 'brief' : language ? `lang ${language}` : 'lang original'} · scanned ${number(scanned)} photo(s)${withheldCount > 0 ? ` · ${number(withheldCount)} kept out (withheld screenshot or sensitive)` : ''}`,
   )
   if (found.length === 0) {
     out.push(
@@ -889,17 +1142,46 @@ function sectionForDate(sections, date) {
 }
 
 /**
+ * The day record for the trip's own source.
+ *
+ * A composite index (`source=all`) puts the merged day at the top level with
+ * OneDrive's text first and keeps each source's own view in `sourceGroups`. A
+ * local trip must read its own group, or its day would show OneDrive's summary
+ * under a local trip; a OneDrive trip reads the OneDrive group.
+ */
+function dayForTrip(day, tripId) {
+  const groups = Array.isArray(day?.sourceGroups) ? day.sourceGroups : null
+  if (!groups) return day
+  const local = /^local:([^:]+):/.exec(tripId)
+  const bySection = groups.find((g) => g && g.sectionId === tripId)
+  const group = bySection ?? (local
+    ? groups.find((g) => g && g.kind === 'local' && g.sourceId === local[1])
+    : groups.find((g) => g && g.kind === 'onedrive'))
+  if (!group) return day
+  return {
+    ...day,
+    place: group.place,
+    summary: group.summary,
+    edits: group.edits ?? null,
+    segments: Array.isArray(group.segments) ? group.segments : [],
+    photoIds: Array.isArray(group.photoIds) ? group.photoIds : [],
+  }
+}
+
+/**
  * One trip (or month section) with its narrative and days, translated when asked.
  *
  * The narrative is the archive's longest text and the reason this tool exists:
  * it is written from the day summaries and is the one place the shape of a trip
  * is stated rather than inferred from captions.
  */
-async function runTrip({ id, name, date, lang, days: daysArg, day, offset: offsetArg }) {
-  const indexEntry = await readJson('/archive/index')
+async function runTrip({ id, name, date, lang, days: daysArg, day, offset: offsetArg, source: sourceArg }) {
+  const source = sourceOf(sourceArg)
+  await checkSource(source)
+  const indexEntry = await readJson(viewIndex(source))
   const index = indexEntry.data ?? {}
   const sections = (Array.isArray(index.sections) ? index.sections : []).filter((s) => s && typeof s.id === 'string')
-  const out = [banner(indexEntry)]
+  const out = banners(indexEntry)
   const warning = schemaWarning(index)
   if (warning) out.push(warning)
 
@@ -972,7 +1254,7 @@ async function runTrip({ id, name, date, lang, days: daysArg, day, offset: offse
     ])
   }
 
-  const table = language ? await translationsFor(language, `/archive/i18n/${language}/index`) : null
+  const table = language ? await translationsFor(language, viewI18nIndex(source, language)) : null
   const tripEdit = table?.tripOwner?.[trip.id] ?? null
   const nameText = translated(table, trip.name, tripEdit?.name).text
   const narrative = translated(table, trip.edits?.narrative ?? trip.narrative, tripEdit?.narrative).text
@@ -984,6 +1266,7 @@ async function runTrip({ id, name, date, lang, days: daysArg, day, offset: offse
       `${(trip.days ?? []).length} day(s)`,
       trip.kind,
       `id=${trip.id}`,
+      `source ${source}`,
     ]),
   )
   if (Array.isArray(trip.places) && trip.places.length) {
@@ -1035,12 +1318,13 @@ async function runTrip({ id, name, date, lang, days: daysArg, day, offset: offse
     // trip readable, and it is exactly what hides the eighth museum of a day.
     const segCap = only ? 40 : 6
     for (const dayRow of shown) {
-      const edit = table?.owner?.[dayRow.date] ?? null
-      const summary = translated(table, dayRow.edits?.summary ?? dayRow.summary, edit?.summary).text
-      const place = translated(table, dayRow.place).text
-      out.push(joinParts([dayRow.date, place, `${(dayRow.photoIds ?? []).length} photo(s)`]))
+      const day = dayForTrip(dayRow, trip.id)
+      const edit = table?.owner?.[day.date] ?? null
+      const summary = translated(table, day.edits?.summary ?? day.summary, edit?.summary).text
+      const place = translated(table, day.place).text
+      out.push(joinParts([day.date, place, `${(day.photoIds ?? []).length} photo(s)`]))
       if (summary && summary.trim()) out.push(`   ${oneLine(summary, 320)}`)
-      const segments = Array.isArray(dayRow.segments) ? dayRow.segments : []
+      const segments = Array.isArray(day.segments) ? day.segments : []
       for (const seg of segments.slice(0, segCap)) {
         const title = translated(table, seg.title).text
         out.push(`   · ${joinParts([title, seg.kind, seg.startTime && seg.endTime ? `${clock(seg.startTime)}–${clock(seg.endTime)}` : '', `${(seg.photoIds ?? []).length} photo(s)`])}`)
@@ -1069,26 +1353,60 @@ async function runTrip({ id, name, date, lang, days: daysArg, day, offset: offse
 /* --- tool 4: photo ------------------------------------------------------- */
 
 /**
+ * Candidate full ids for a reference, most literal first.
+ *
+ * The composite views (`all`, `local:<id>`) return full ids in their search
+ * rows (`2EDA…!2615`, `local:<sourceId>:<path>`) and `idPrefix: ""`, while the
+ * OneDrive-only view still uses suffix rows plus `idPrefix`. A local id is used
+ * verbatim — never alias-expanded or suffix-stripped. For a Graph reference the
+ * text as given is tried first (a real suffix may look like `p123`), then the
+ * alias reading; each form is resolved against the rows so a bare suffix finds
+ * its full id in a composite view.
+ */
+function photoCandidates(raw, search) {
+  if (raw.startsWith('local:')) return [raw]
+  const prefix = typeof search.idPrefix === 'string' ? search.idPrefix : ''
+  const rows = Array.isArray(search.photos) ? search.photos : []
+  const rowIds = rows.filter(Array.isArray).map((row) => String(row[0] ?? ''))
+  const candidates = []
+  const push = (id) => {
+    if (id && !candidates.includes(id)) candidates.push(id)
+  }
+  if (raw.includes('!')) {
+    push(raw)
+    return candidates
+  }
+  const bare = suffixOf(raw)
+  for (const form of bare === raw ? [raw] : [raw, bare]) {
+    push(`${prefix}${form}`)
+    for (const id of rowIds) {
+      if (id === form || id.endsWith(`!${form}`)) push(id)
+    }
+  }
+  return candidates
+}
+
+/**
  * One photo's record: what it is, where and when, and the URL that shows it.
  *
  * The thumbnail is a URL rather than an image because the tool result is text;
  * the reader (or the app) is what turns it into pixels.
  */
-async function runPhoto({ id, month, date, lang, allowWithheld }) {
+async function runPhoto({ id, month, date, lang, allowWithheld, source: sourceArg }) {
   const raw = typeof id === 'string' ? id.trim() : ''
-  if (!raw) throw new ArchiveError('usage', 'archive_photo needs id — the short reference archive_search printed (p2615), the bare suffix, or the full id (…!2615).')
+  if (!raw) {
+    throw new ArchiveError(
+      'usage',
+      'archive_photo needs id — the short reference archive_search printed (p2615), the bare suffix, a full OneDrive id (…!2615), or a local id (local:<sourceId>:<path>).',
+    )
+  }
+  const source = sourceOf(sourceArg)
+  await checkSource(source)
 
-  const searchEntry = await readJson('/archive/search')
+  const searchEntry = await readJson(viewSearch(source))
   const search = searchEntry.data ?? {}
   const prefix = typeof search.idPrefix === 'string' ? search.idPrefix : ''
-  // `p2615` is an alias, but a real suffix could itself start with "p", so the
-  // reference as given is looked up first and reading it as an alias is the
-  // fallback. Otherwise photo `!p123` would be shadowed by photo `!123`.
-  const candidates = raw.includes('!') ? [raw] : [`${prefix}${raw}`]
-  if (!raw.includes('!')) {
-    const aliased = `${prefix}${suffixOf(raw)}`
-    if (aliased !== candidates[0]) candidates.push(aliased)
-  }
+  const candidates = photoCandidates(raw, search)
 
   let targetMonth = isMonth(month) ? month : isDate(date) ? date.slice(0, 7) : null
   if (month && !isMonth(month)) throw new ArchiveError('usage', `month must be YYYY-MM, got "${month}".`)
@@ -1096,8 +1414,9 @@ async function runPhoto({ id, month, date, lang, allowWithheld }) {
     // The search index knows every photo's date; use it before asking again.
     const rows = Array.isArray(search.photos) ? search.photos : []
     for (const candidate of candidates) {
-      const suffix = candidate.slice(candidate.lastIndexOf('!') + 1)
-      const hit = rows.find((p) => Array.isArray(p) && String(p[0]) === suffix)
+      const hit = rows.find(
+        (p) => Array.isArray(p) && (String(p[0]) === candidate || `${prefix}${p[0]}` === candidate),
+      )
       if (hit && typeof hit[1] === 'string') {
         targetMonth = hit[1].slice(0, 7)
         break
@@ -1107,13 +1426,14 @@ async function runPhoto({ id, month, date, lang, allowWithheld }) {
   if (!targetMonth) {
     throw new ArchiveError(
       'usage',
-      `Cannot tell which month ${candidates[0]} lives in — photos are stored per month (photos/<month>.json), so pass month=YYYY-MM or date=YYYY-MM-DD. It was not found in search.json either, which may mean the index predates the photo.`,
+      `Cannot tell which month ${candidates[0]} lives in — photos are stored per month (photos/<month>.json), so pass month=YYYY-MM or date=YYYY-MM-DD. It was not found in the search index for source ${source} either — the index may predate the photo, or the photo belongs to another source (try source=all or source=local:<sourceId>).`,
     )
   }
 
-  const index = (await readJson('/archive/index')).data ?? {}
+  const indexEntry = await readJson(viewIndex(source))
+  const index = indexEntry.data ?? {}
   const language = await checkLang(index, lang)
-  const shardEntry = await readJson(`/archive/shard/${targetMonth}`)
+  const shardEntry = await readJson(viewShard(source, targetMonth))
   const photos = shardEntry.data?.photos ?? {}
   let fullId = null
   let photo = null
@@ -1129,7 +1449,7 @@ async function runPhoto({ id, month, date, lang, allowWithheld }) {
     const sample = Object.keys(photos).slice(0, 3).join(', ')
     throw new ArchiveError(
       'usage',
-      `No photo ${candidates[0]} in ${targetMonth} (that shard holds ${Object.keys(photos).length} photo(s)${sample ? `, e.g. ${sample}` : ''}).\n  The month may be wrong, or the id may be from another archive build — archive_search the caption to get the id that exists.`,
+      `No photo ${candidates[0]} in ${targetMonth} (source ${source}; that shard holds ${Object.keys(photos).length} photo(s)${sample ? `, e.g. ${sample}` : ''}).\n  The month may be wrong, the id may be from another source, or the index may predate the photo — archive_search the caption to get the id that exists.`,
     )
   }
 
@@ -1149,17 +1469,27 @@ async function runPhoto({ id, month, date, lang, allowWithheld }) {
     ].join('\n')
   }
 
-  const table = language ? await translationsFor(language, `/archive/i18n/${language}/shard/${targetMonth}`) : null
+  const table = language ? await translationsFor(language, viewI18nShard(source, language, targetMonth)) : null
   const caption = translated(table, photo.caption).text
   const tags = Array.isArray(photo.tags) ? photo.tags.map((t) => translated(table, t).text) : []
   const place = translated(table, photo.place).text
 
-  const out = [banner(shardEntry)]
+  const out = banners(searchEntry, indexEntry, shardEntry)
   if (readingWithheld) {
     out.push('⚠ Withheld photo read with allowWithheld=true — its file name, size and renditions are below on purpose.')
   }
   const reference = aliasOf(fullId)
-  out.push(joinParts([reference === fullId ? fullId : `${reference} (${fullId})`, photo.takenAt ?? '—', place, photo.contentType]))
+  const photoSource = photo.source && typeof photo.source === 'object' ? photo.source : null
+  const sourceLabel = photoSource && photoSource.kind === 'local' ? `local:${photoSource.sourceId}` : 'onedrive'
+  out.push(
+    joinParts([
+      reference === fullId ? fullId : `${reference} (${fullId})`,
+      photo.takenAt ?? '—',
+      place,
+      photo.contentType,
+      `source ${sourceLabel}`,
+    ]),
+  )
 
   // Size first: "is this portrait or landscape, and how large can it print" is
   // the question before any caption, and it is already on the record.
@@ -1202,16 +1532,20 @@ async function runPhoto({ id, month, date, lang, allowWithheld }) {
 
   const encoded = encodeURIComponent(fullId)
   const originalSize = Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? `${w}×${h} original` : 'original'
+  const localPhoto = photoSource && photoSource.kind === 'local'
   out.push(
     '',
     // Measured, not assumed: `small` is a 404, `range` requests are ignored, and
     // renditions are built on demand, so the first fetch of a large photo can be
     // slow and a burst of them answers 503. The sizes above are the record's, so
     // nothing here guesses dimensions by downloading the image.
-    'Renditions (built on demand: the first request for a photo can be slow, and a burst of them answers 503):',
+    localPhoto
+      ? 'Renditions (local source: read from the registered source on demand; 409 means the source is offline (drive not connected), 404 means no such photo — a local video has no full still):'
+      : 'Renditions (built on demand: the first request for a photo can be slow, and a burst of them answers 503):',
     `  medium  grid size                   ${CFG.baseUrl}/thumb/medium/${encoded}`,
     `  large   the large rendition's width ${CFG.baseUrl}/thumb/large/${encoded}`,
     `  full    ${originalSize}${' '.repeat(Math.max(1, 21 - originalSize.length))} ${CFG.baseUrl}/thumb/full/${encoded}`,
+    'Add ?w=<160..4096> to a URL for a resized copy: the width snaps up to 160,240,320,480,640,800,960,1280,1920,2560,3200,4096, never enlarges past its source, and X-Image-Width reports the width actually delivered. An invalid w is a 400, not a fallback. medium and large do not enlarge past their own width — use full?w=1920 for a 1920px copy of the original.',
     shardEntry.source === 'mirror' ? '(the server is down, so these URLs will not open until it is started)' : '',
   )
   if (language) {
@@ -1269,7 +1603,7 @@ async function runJobs({ limit }) {
 
   const failed = history.slice(0, rows).filter((j) => j?.status === 'failed' && j?.error)
   if (failed.length) out.push('', `Failures above: ${failed.length} — the error text is on the line.`)
-  out.push('', 'This tool only reads. Starting scan/analyze/organize/trip is the owner’s choice (analyze costs money); it happens in the app or `npm run serve -w pipeline`.')
+  out.push('', 'This tool only reads. Starting scan/analyze/organize/trip is the owner’s choice (analyze costs money); it happens in the Photo Archive app.')
   return lines(out)
 }
 
@@ -1310,22 +1644,29 @@ const TEXT_OUTPUT = {
   render: (_args, value) => [{ type: 'text', text: clipText(String(value?.text ?? '')) }],
 }
 
+const SOURCE_PROPERTY = {
+  type: 'string',
+  description:
+    'Which archive view to read: "all" (default) = OneDrive plus every registered local source, composed by the server; "onedrive" = OneDrive only; "local:<sourceId>" = one registered local source (the list is in archive_status).',
+}
+
 const TOOLS = [
   {
     name: 'archive_status',
     description:
-      'Is the travel-archive healthy, and how much is in it? Reports the server version and commit, sign-in, schema version, photo/day/trip totals, the month span, which translation languages exist, and the running and last-finished pipeline job. Falls back to the pipeline/data mirror when the local server is not running and says so.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
-    run: () => runStatus(),
+      'Is the travel-archive healthy, and how much is in it? Reports the server version and commit, sign-in, schema version, photo/day/trip totals for the chosen view (all = OneDrive + registered local sources, onedrive, or one local:<sourceId>), the month span, which translation languages exist, the registered local sources (label, id, last scan), and the running and last-finished pipeline job. Falls back to the mirror when the local server is not running and says so (offline it can only show OneDrive, never the composed all view).',
+    parameters: { type: 'object', properties: { source: SOURCE_PROPERTY }, additionalProperties: false },
+    run: (args) => runStatus(args),
   },
   {
     name: 'archive_search',
     description:
-      'Search the photo archive by a word from a caption, a tag, a place name, or a date (YYYY-MM-DD). Returns newest-first rows of date · place · caption · photo id, and trip names that match. A big result is walked with offset and sort=oldest; brief rows (date · place · id) fit three times as many, for enumerating a day or a place. Pass lang to read the archive in a translation (e.g. "zh-Hans"); without it the English originals are searched, which is one fast index read. With lang the search reads month shards, so give month= or a from/to range of at most 12 months.',
+      'Search the photo archive by a word from a caption, a tag, a place name, or a date (YYYY-MM-DD). Defaults to the all view (OneDrive + local sources); pass source to narrow it. Returns newest-first rows of date · place · caption · photo id (short pNNNN for Graph photos, full local:<sourceId>:<path> for local ones), and trip names that match. A big result is walked with offset and sort=oldest; brief rows (date · place · id) fit three times as many, for enumerating a day or a place. Pass lang to read the archive in a translation (e.g. "zh-Hans"); without it the English originals are searched, which is one fast index read. With lang the search reads month shards, so give month= or a from/to range of at most 12 months.',
     parameters: {
       type: 'object',
       properties: {
         q: { type: 'string', description: 'Word or phrase to look for; case-insensitive. A date (YYYY-MM-DD) matches that day.' },
+        source: SOURCE_PROPERTY,
         month: { type: 'string', description: 'Limit to one month, YYYY-MM.' },
         from: { type: 'string', description: 'Earliest date, YYYY-MM-DD (inclusive).' },
         to: { type: 'string', description: 'Latest date, YYYY-MM-DD (inclusive).' },
@@ -1350,11 +1691,12 @@ const TOOLS = [
   {
     name: 'archive_trip',
     description:
-      'Read one trip (or month section): its name, dates, places, the written narrative, and each day with its place, summary and stops. Choose it with id=, name= (part of the name), or date= (YYYY-MM-DD inside it); with none of them the tool lists every section. Pass day=YYYY-MM-DD for that single day in full — every stop, not the first six — which is the call to make when a trip is too long to read, or offset=/days= to page through its days. Pass lang to read it in a translation.',
+      'Read one trip (or month section): its name, dates, places, the written narrative, and each day with its place, summary and stops. Defaults to the all view (OneDrive + local sources); pass source to narrow it. Choose it with id= (a local section id is prefixed local:<sourceId>:… and passed as printed), name= (part of the name), or date= (YYYY-MM-DD inside it); with none of them the tool lists sections. Pass day=YYYY-MM-DD for that single day in full — every stop, not the first six — which is the call to make when a trip is too long to read, or offset=/days= to page through its days. Pass lang to read it in a translation.',
     parameters: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'Section id, e.g. "trip-shenyang-dalian-and-lushun-2017-07-17".' },
+        id: { type: 'string', description: 'Section id, e.g. "trip-shenyang-dalian-and-lushun-2017-07-17" or "local:<sourceId>:month-2008-07".' },
+        source: SOURCE_PROPERTY,
         name: { type: 'string', description: 'Part of the section name; must match exactly one section.' },
         date: { type: 'string', description: 'YYYY-MM-DD; picks the section containing that day, and starts the day list there.' },
         day: {
@@ -1376,14 +1718,15 @@ const TOOLS = [
   {
     name: 'archive_photo',
     description:
-      'One photo’s record: pixel size, bytes and orientation, taken date, place, caption, tags, GPS, quality and content flags, the text found in the image, and the three rendition URLs (medium, large, full). Use the short reference archive_search printed (p2615). Pass lang to read the caption and tags in a translation. One photo per call: to choose among many, search with brief=true first, then read the few that matter.',
+      'One photo’s record: source (onedrive or local:<sourceId>), pixel size, bytes and orientation, taken date, place, caption, tags, GPS, quality and content flags, the text found in the image, and the three rendition URLs (medium, large, full; add ?w= for a resized copy). Use the reference archive_search printed — a short Graph id (p2615), the bare suffix, the full OneDrive id (…!2615), or a local id (local:<sourceId>:<path>) verbatim. Pass lang to read the caption and tags in a translation. One photo per call: to choose among many, search with brief=true first, then read the few that matter.',
     parameters: {
       type: 'object',
       properties: {
         id: {
           type: 'string',
-          description: 'Photo reference from archive_search: the short form as printed (p2615), the bare suffix (2615), or the full id (…!2615).',
+          description: 'Photo reference from archive_search: the short form as printed (p2615), the bare suffix (2615), the full OneDrive id (…!2615), or a local id (local:<sourceId>:<path>) exactly as printed.',
         },
+        source: SOURCE_PROPERTY,
         month: { type: 'string', description: 'YYYY-MM the photo is filed under; only needed when the index cannot place the id.' },
         date: { type: 'string', description: 'YYYY-MM-DD of the photo, as an alternative to month.' },
         lang: { type: 'string', description: 'Read in this translation language, e.g. "zh-Hans". Pass it whenever the user writes in a language other than English — omitted, the text comes back in English and you end up translating by hand.' },
@@ -1469,4 +1812,22 @@ export function apply(ctx, config = {}) {
 }
 
 /** Exported for `smoke.mjs`, which checks `textKey` against the real translation file. */
-export const internals = { textKey, resolveConfig, mirrorPath, monthsBetween, translated }
+export const internals = {
+  textKey,
+  resolveConfig,
+  mirrorPath,
+  monthsBetween,
+  translated,
+  withheld,
+  aliasOf,
+  suffixOf,
+  sourceOf,
+  viewIndex,
+  viewSearch,
+  viewShard,
+  viewI18nIndex,
+  viewI18nShard,
+  photoCandidates,
+  dayForTrip,
+  DEFAULT_DATA_DIR,
+}

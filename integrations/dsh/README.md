@@ -38,6 +38,29 @@ plugin row, plus plain-JS code. No build step, no dependencies, no
 outward, lands inside `app.asar`, and cannot resolve those, so this file imports
 `node:` built-ins only.
 
+## Sources: OneDrive and local archives
+
+The archive now has more than one source: the OneDrive library plus any registered
+local sources (a USB drive or folder mirrored under the app's data directory).
+Every tool that reads archive data — `archive_status`, `archive_search`,
+`archive_trip`, `archive_photo` — takes an optional `source`:
+
+```
+source: "all"             OneDrive + every registered local source (the default)
+source: "onedrive"        OneDrive only — the old behaviour
+source: "local:<id>"      one registered local source
+```
+
+`archive_status` lists the registered sources (label, id, last scan, whether a
+mirror is configured) and never prints a machine path. The view is read through
+the server's unified routes (`/archive/local/view/…?source=…`); the server composes
+`all` in memory and never writes it to disk. A local photo's id is
+`local:<sourceId>:<relative path>` and is passed verbatim — it is never shortened
+to `pNNNN` (only Graph ids with a `!<digits>` suffix get that) and never rewritten
+by the alias fallback. A composite index keeps each source's day text in
+`DayRecord.sourceGroups`; `archive_trip` reads the group belonging to the trip's
+own source, so a local trip never shows OneDrive's summary.
+
 ## Why it talks HTTP instead of reading the archive
 
 `docs/invariants.md`: **the server is the only writer**. A plugin that opened
@@ -51,14 +74,32 @@ spends money, so starting it stays the owner's decision, in the app or a termina
 
 ## When the server is not running
 
-Every route falls back to the `pipeline/data` mirror, which holds identical bytes
-(a save writes local first). The answers then carry a first line saying so:
+The mirror is the installed app's data directory (`%APPDATA%\Photo Archive\data`);
+a machine with no installed app falls back to the checkout's `pipeline/data` (the
+dev server's home). `dataDir` in `cordis.patch.yml` overrides either. Offline:
+
+- `source: "onedrive"` reads the OneDrive mirror (`index.json`, `photos/…`).
+- `source: "local:<id>"` reads that source's own mirror
+  (`local/sources/<id>/index.json`, `search.json`, `photos/…`, `i18n/…`).
+- `source: "all"` has **no file**: it is composed in the server's memory. Offline
+  the tools say so and tell you to pass `source=onedrive` or `source=local:<id>`;
+  they never present the OneDrive mirror as the combined view. (`archive_status`
+  falls back to a clearly labelled OneDrive-mirror summary when the server is down.)
+
+Answers from a mirror carry a first line saying so:
 
 ```
 ⚠ The server is not running (http://127.0.0.1:18419), so this comes from the
-pipeline/data mirror and may lag OneDrive. start it: npm run build -w pipeline
-&& npm run serve -w pipeline
+mirror at …\Photo Archive\data and may lag OneDrive. start it: open the Photo
+Archive app (its local server listens on 18419); a dev server only: npm run build
+-w pipeline && npm run serve -w pipeline (that one reads the repo's pipeline/data,
+not the installed app's home)
 ```
+
+A partial composite answer is marked by the server in response headers
+(`X-OneDrive-Archive-State: unavailable`, `X-Local-Archive-State: unavailable`)
+and the plugin turns either into a `⚠` line at the top of the answer — a 200 that
+lost a source is not an "all is well".
 
 What the mirror cannot answer, it says instead of guessing: `/health` and the
 live job table are the server's memory (`archive_jobs` reads finished jobs off
@@ -88,8 +129,15 @@ Three traps are handled here, and each one was measured rather than assumed:
   translation into "missing".
 - **`index.languages` is optional and often absent**, even when `i18n/zh-Hans/`
   is full. Available languages are therefore the union of that field and the
-  directories on disk, so an archive can be read in Chinese without its index
-  saying so.
+  directories on disk — the OneDrive mirror's `i18n/` plus each local source's
+  `local/sources/<id>/i18n/` — so an archive can be read in Chinese without its
+  index saying so.
+- **The composite translation response has a wrapper shape**: for `all` and
+  `onedrive`, `/archive/local/view/i18n/…?source=…` returns
+  `{ onedrive: TranslationFile | null, locals: { [sourceId]: TranslationFile } }`;
+  only `source=local:<id>` returns a single `TranslationFile`. The plugin merges
+  the entries (OneDrive first) and prefixes a local source's `tripOwner` keys with
+  `local:<sourceId>:` so they match the composite index's trip ids.
 
 Owner edits win over machine translations (`owner`/`tripOwner` in the index
 sidecar), then the translation, then the original — a missing translation
@@ -111,22 +159,29 @@ alias.
 `archive_photo` answers the first question first — `Source: 4096×3072
 (landscape, 1.33:1) · 5.5 MB original` — because the record already carries
 `width`, `height` and `bytes`; nothing is downloaded to find out. Then the three
-rendition URLs.
+rendition URLs and the photo's source (`source onedrive` or
+`source local:<sourceId>`).
 
-Measured, not assumed: `small` is a `404`, `Range` requests are ignored, and
+Local ids (`local:<sourceId>:<path>`) are printed and accepted in full, and the
+rendition URLs encode the whole id with `encodeURIComponent`, so the `:` and `/`
+in it become `%3A` and `%2F`. `archive_photo` resolves the month of a local id
+from the composite search rows just like a Graph id.
+
+Renditions: `small` is a `404`, `Range` requests are ignored, and OneDrive
 renditions are built on demand, so the first fetch of a large photo can be slow
-and a burst of them answers `503`. There is no 1280/1920 width step and no `?w=`
-— that is a server change, not a plugin one, and it sits outside this
-integration's read-only surface.
+and a burst of them answers `503`. `?w=<width>` **is live** on all three URLs:
 
-**Follow-up, when the server ships `?w=`.** The pipeline checkout already has it
-under review: `?w=` on any of the three URLs, rounded **up** to a rung of
-`160, 240, 320, 480, 640, 800, 960, 1280, 1920, 2560, 3200, 4096`, never enlarged
-past the source, with `X-Image-Width` reporting the width actually delivered and
-a `400` (not a silent fallback to the original) for a value that is not a width.
-It is **not** in the running build yet, so the paragraph above is still the truth
-here; once a package carries it, the three rendition lines in `runPhoto` should
-say so, and `?w=abs` should stop looking like success.
+- the width is rounded **up** to a rung of
+  `160, 240, 320, 480, 640, 800, 960, 1280, 1920, 2560, 3200, 4096`; an invalid
+  value is a `400` with `error` and `accepted`, never a silent fallback;
+- a source is never enlarged past its own width (a 1920 request on an 800px
+  `large` answers 800), and `X-Image-Width` reports the width actually delivered;
+- `?w=` resizes the rendition named in the path: `medium`/`large` stop at their
+  own width, so use `full?w=1920` for a 1920px copy of the original;
+- a local photo's renditions are read from the source on demand: a missing drive
+  answers `409 {"error":"local-source-offline", …}` (not "no such photo"), a
+  local video has no `full` still (`404`, use the video route), and local
+  thumbnails are `Cache-Control: no-store`.
 
 ## What it will not hand over
 
@@ -166,8 +221,8 @@ this one — and it is not in scope here.
 
 ## What it refuses to answer quietly
 
-Five failures that look like answers, each found by breaking the server on
-purpose and then fixed here:
+Failures that look like answers, each found by breaking the server on purpose and
+then fixed here:
 
 | Situation | What happens now |
 | --- | --- |
@@ -176,6 +231,9 @@ purpose and then fixed here:
 | A month's translation file the server refuses (403/421/500) | the search fails; only a `404` (that month is not translated yet) costs a month |
 | `i18n/<lang>/` exists but holds no file | not a language: a directory left by a half-finished run would answer every lookup with nothing |
 | A server that accepts the connection and never replies | one timeout, then the mirror for ten seconds — a remembered miss, not two timeouts per call. Short on purpose: a server started while you work must be noticed |
+| A composite answer lost a source (`X-OneDrive-Archive-State` / `X-Local-Archive-State: unavailable`) | a `⚠` line at the top names which side is missing; a 200 with partial data is not reported as complete |
+| The server is down and `source` is the default `all` | refused with the reason (`all` lives only in the server's memory); pass `source=onedrive` or `source=local:<id>` to read a mirror |
+| `source` is neither `all`, `onedrive`, nor a registered `local:<id>` | a usage error naming the registered sources (offline, the registry cannot be read and the mirror error says what it looked for) |
 
 The read cache is bounded too (24 entries / 64 MB, evicted in use order): the
 parsed `index.json` and `search.json` alone are ~17 MB, and an unbounded map is
@@ -208,8 +266,8 @@ array. Restart DeepSeek Harness.
 `profile/cordis.patch.yml` is *not* touched: the bundle ships its own patch, and
 the profile only has to list the package.
 
-To change settings (a different port, or a copy installed outside this repo,
-where the default `../../pipeline/data` no longer points at the archive), edit
+To change settings (a different port, or a mirror that is not the installed app's
+`%APPDATA%\Photo Archive\data` and not the checkout's `pipeline/data`), edit
 `cordis.patch.yml` here — `baseUrl`, `dataDir`, `timeoutMs`, `cacheTtlMs`. A
 config change re-runs the plugin, which clears its read cache.
 

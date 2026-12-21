@@ -18,6 +18,7 @@
  */
 
 import { createServer } from 'node:http'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -93,7 +94,7 @@ async function main() {
     `apply/name/inject = ${typeof mod.apply}/${mod.name}/${JSON.stringify(mod.inject)}`,
   )
 
-  const tools = await mount(mod, {})
+  let tools = await mount(mod, {})
   const expected = ['archive_jobs', 'archive_photo', 'archive_search', 'archive_status', 'archive_trip']
   check('registers exactly the five tools', [...tools.keys()].sort().join(',') === expected.join(','), [...tools.keys()].join(', '))
   const shaped = [...tools.values()].every(
@@ -240,13 +241,19 @@ async function main() {
   const offlineTools = await mount(mod, { baseUrl: DEAD })
   const offlineStatus = await run(offlineTools, 'archive_status')
   check(
-    'a dead server degrades to the mirror, with a banner and the start command',
-    Boolean(offlineStatus.text && /not running/.test(offlineStatus.text) && /npm run serve/.test(offlineStatus.text)),
+    'a dead server degrades to the OneDrive mirror, with a banner and the start command',
+    Boolean(offlineStatus.text && /not running/.test(offlineStatus.text) && /Photo Archive app/.test(offlineStatus.text) && /npm run serve/.test(offlineStatus.text) && /local sources are not included/.test(offlineStatus.text)),
     `${offlineStatus.ms} ms · ${firstLine(offlineStatus.text)}`,
   )
-  const offlineSearch = await run(offlineTools, 'archive_search', { q: 'Dalian', limit: 2 })
+  const offlineAll = await run(offlineTools, 'archive_search', { q: 'Dalian', limit: 2 })
   check(
-    'archive_search still answers from the mirror offline',
+    'offline, source=all is refused instead of reading the OneDrive mirror as if it were the combined view',
+    Boolean(offlineAll.error && /cannot be composed offline/.test(offlineAll.error) && /source=onedrive/.test(offlineAll.error)),
+    firstLine(offlineAll.error),
+  )
+  const offlineSearch = await run(offlineTools, 'archive_search', { q: 'Dalian', limit: 2, source: 'onedrive' })
+  check(
+    'archive_search still answers from the OneDrive mirror offline when asked for onedrive',
     Boolean(offlineSearch.text && /⚠/.test(offlineSearch.text) && /hit\(s\)/.test(offlineSearch.text)),
     `${offlineSearch.ms} ms`,
   )
@@ -258,7 +265,7 @@ async function main() {
   )
 
   const unreadable = await mount(mod, { baseUrl: DEAD, dataDir: 'C:/no/such/archive/data' })
-  const broken = await run(unreadable, 'archive_search', { q: 'Dalian' })
+  const broken = await run(unreadable, 'archive_search', { q: 'Dalian', source: 'onedrive' })
   check(
     'an unreadable mirror fails loudly, naming both probed paths',
     Boolean(broken.error && broken.error.includes('mirror:') && broken.error.includes('npm run serve')),
@@ -287,34 +294,41 @@ async function main() {
 
   // A month whose translation file the server refuses must fail the search, not
   // quietly return the other months.
-  const mirrorFiles = {
-    '/archive/index': ['index.json'],
-    '/archive/search': ['search.json'],
-  }
   const refusing = await serveWith((req, res) => {
-    const path = (req.url ?? '').split('?')[0]
-    if (path.startsWith('/archive/i18n/')) {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const path = url.pathname
+    if (path.startsWith('/archive/local/view/i18n/')) {
       res.writeHead(403, { 'content-type': 'application/json' })
       res.end('{"error":"denied"}')
       return
     }
-    const shard = /^\/archive\/shard\/(\d{4}-\d{2})$/.exec(path)
-    const file = mirrorFiles[path] ?? (shard ? ['photos', `${shard[1]}.json`] : null)
-    if (!file) {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    if (path === '/archive/local/view/index') {
+      res.end(JSON.stringify({ schemaVersion: 14, generatedAt: 'x', months: [], sections: [] }))
+    } else if (path === '/archive/local/view/search') {
+      res.end(JSON.stringify({ schemaVersion: 2, builtAt: 'x', idPrefix: '', photos: [], days: [], trips: [] }))
+    } else if (/^\/archive\/local\/view\/shard\/\d{4}-\d{2}$/.test(path)) {
+      res.end(
+        JSON.stringify({
+          month: path.slice(-7),
+          generatedAt: 'x',
+          photos: {
+            '2EDA5BB960073185!1': {
+              id: '2EDA5BB960073185!1',
+              takenAt: '2015-09-01T00:00:00.000Z',
+              caption: 'projector',
+              tags: [],
+              width: 10,
+              height: 10,
+              bytes: 10,
+            },
+          },
+        }),
+      )
+    } else {
       res.writeHead(404, { 'content-type': 'application/json' })
       res.end('{"error":"no such route"}')
-      return
     }
-    readFile(join(DATA, ...file), 'utf8').then(
-      (text) => {
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(text)
-      },
-      () => {
-        res.writeHead(500, { 'content-type': 'application/json' })
-        res.end('{"error":"unreadable"}')
-      },
-    )
   })
   const refusingTools = await mount(mod, { baseUrl: refusing.baseUrl })
   const refused = await run(refusingTools, 'archive_search', { q: 'projector', month: '2015-09', lang: 'zh-Hans' })
@@ -324,6 +338,8 @@ async function main() {
     firstLine(refused.error),
   )
   await refusing.close()
+  // Each mount re-applies the plugin config; the live server is the default one.
+  tools = await mount(mod, {})
 
   // `lang=<source>` is reading the originals: it must not go looking for an
   // `i18n/en/` that does not exist (a 404 in two tools, "0 hits" in the third).
@@ -401,8 +417,8 @@ async function main() {
       }),
     )
     const shadow = await mount(mod, { baseUrl: DEAD, dataDir: demo, cacheTtlMs: 0 })
-    const letter = await run(shadow, 'archive_photo', { id: 'p123' })
-    const plain = await run(shadow, 'archive_photo', { id: '123' })
+    const letter = await run(shadow, 'archive_photo', { id: 'p123', source: 'onedrive' })
+    const plain = await run(shadow, 'archive_photo', { id: '123', source: 'onedrive' })
     check(
       'the reference is looked up as given before it is read as an alias',
       Boolean(letter.text?.includes('letter photo') && plain.text?.includes('plain photo')),
@@ -490,7 +506,7 @@ async function main() {
     )
     const heldTools = await mount(mod, { baseUrl: DEAD, dataDir: held, cacheTtlMs: 0 })
 
-    const leaky = await run(heldTools, 'archive_search', { q: 'wechat', month: '2020-02', lang: 'zh-Hans' })
+    const leaky = await run(heldTools, 'archive_search', { q: 'wechat', month: '2020-02', lang: 'zh-Hans', source: 'onedrive' })
     check(
       'a language search never lists a withheld screenshot',
       Boolean(leaky.text && !leaky.text.includes('s1') && !leaky.text.includes('微信截图文字')),
@@ -502,27 +518,27 @@ async function main() {
       firstLine(leaky.text ?? leaky.error),
     )
 
-    const still = await run(heldTools, 'archive_search', { q: 'ordinary', month: '2020-02', lang: 'zh-Hans' })
+    const still = await run(heldTools, 'archive_search', { q: 'ordinary', month: '2020-02', lang: 'zh-Hans', source: 'onedrive' })
     check(
       'an ordinary photo still comes back through the language path',
       Boolean(still.text?.includes('一张普通的照片')),
       firstLine(still.text ?? still.error),
     )
 
-    const heldPhoto = await run(heldTools, 'archive_photo', { id: 's1', month: '2020-02' })
+    const heldPhoto = await run(heldTools, 'archive_photo', { id: 's1', month: '2020-02', source: 'onedrive' })
     check(
       'a withheld photo is refused, naming only the reference',
       Boolean(heldPhoto.text && /withheld screenshot/.test(heldPhoto.text) && !/Screenshot_2020/.test(heldPhoto.text) && !/\/thumb\//.test(heldPhoto.text) && !/1200×/.test(heldPhoto.text)),
       firstLine(heldPhoto.text ?? heldPhoto.error),
     )
-    const allowed = await run(heldTools, 'archive_photo', { id: 's1', month: '2020-02', allowWithheld: true })
+    const allowed = await run(heldTools, 'archive_photo', { id: 's1', month: '2020-02', allowWithheld: true, source: 'onedrive' })
     check(
       'allowWithheld=true reads it, out loud',
       Boolean(allowed.text && /Screenshot_2020/.test(allowed.text) && /allowWithheld=true/.test(allowed.text) && /\/thumb\//.test(allowed.text)),
       firstLine(allowed.text ?? allowed.error),
     )
-    const sensitive = await run(heldTools, 'archive_photo', { id: '3', month: '2020-02' })
-    const dismissed = await run(heldTools, 'archive_photo', { id: '4', month: '2020-02' })
+    const sensitive = await run(heldTools, 'archive_photo', { id: '3', month: '2020-02', source: 'onedrive' })
+    const dismissed = await run(heldTools, 'archive_photo', { id: '4', month: '2020-02', source: 'onedrive' })
     check(
       'a sensitive photo is withheld, a dismissed one is not',
       Boolean(/withheld screenshot/.test(sensitive.text ?? '') && /a dismissed photo/.test(dismissed.text ?? '')),
@@ -544,6 +560,277 @@ async function main() {
     `first ${firstHang.ms} ms, then ${secondHang.ms} ms`,
   )
   await hang.close()
+
+  // --- multi-source migration (2026-12-21) ---------------------------------
+  {
+    const cfg = mod.internals.resolveConfig({})
+    const installed = process.env.APPDATA ? join(process.env.APPDATA, 'Photo Archive', 'data') : null
+    const expected = installed && existsSync(installed) ? installed : mod.internals.DEFAULT_DATA_DIR
+    check(
+      'the default dataDir is the installed app home when it exists',
+      cfg.dataDir === expected,
+      cfg.dataDir,
+    )
+  }
+
+  {
+    tools = await mount(mod, {})
+    const statusAll = await run(tools, 'archive_status', {})
+    check(
+      'archive_status defaults to the all view (OneDrive + local sources)',
+      Boolean(statusAll.text && /view all \(OneDrive \+ local sources\)/.test(statusAll.text)),
+      firstLine(statusAll.text ?? statusAll.error),
+    )
+    const statusOd = await run(tools, 'archive_status', { source: 'onedrive' })
+    check(
+      'archive_status source=onedrive shows the OneDrive-only view',
+      Boolean(statusOd.text && /view onedrive only/.test(statusOd.text) && !/view all/.test(statusOd.text)),
+      firstLine(statusOd.text ?? statusOd.error),
+    )
+    const badSource = await run(tools, 'archive_search', { q: 'x', source: 'bogus' })
+    check('an unknown source shape is a usage error', /source must be/.test(badSource.error ?? ''), firstLine(badSource.error))
+    const unknownLocal = await run(tools, 'archive_status', { source: 'local:local-doesnotexist' })
+    check('an unknown local source names the registered ones', /Unknown local source/.test(unknownLocal.error ?? ''), firstLine(unknownLocal.error))
+
+    const base = mod.internals.resolveConfig({}).baseUrl
+    const rAll = await fetch(`${base}/archive/local/view/index?source=all`)
+    const jAll = await rAll.json().catch(() => null)
+    const rOd = await fetch(`${base}/archive/local/view/index?source=onedrive`)
+    const jOd = await rOd.json().catch(() => null)
+    check(
+      'the composite index answers for both source=all and source=onedrive',
+      Boolean(rAll.ok && Array.isArray(jAll?.sections) && rOd.ok && Array.isArray(jOd?.sections)),
+      `all ${rAll.status} / onedrive ${rOd.status}`,
+    )
+
+    const reg = await (await fetch(`${base}/sources/local`)).json().catch(() => null)
+    const sources = Array.isArray(reg?.sources) ? reg.sources : []
+    if (sources.length === 0) {
+      check('no local sources registered: archive_status says so', /local sources: none registered/.test(statusAll.text ?? ''), '')
+    } else {
+      const first = sources[0]
+      const sourceId = first.sourceId
+      const relativeDir = String(first.relativeDir ?? '')
+      const lastMountPath = String(first.lastMountPath ?? '')
+      check(
+        'archive_status lists the registered local source without machine paths',
+        Boolean(
+          statusAll.text?.includes(first.label) &&
+            statusAll.text.includes(`local:${sourceId}`) &&
+            (!relativeDir || !statusAll.text.includes(relativeDir)) &&
+            (!lastMountPath || !statusAll.text.includes(lastMountPath)),
+        ),
+        `${first.label} (local:${sourceId})`,
+      )
+
+      const localSearchIndex = await (
+        await fetch(`${base}/archive/local/view/search?source=local:${encodeURIComponent(sourceId)}`)
+      ).json()
+      const rows = Array.isArray(localSearchIndex?.photos) ? localSearchIndex.photos : []
+      const blob = String(rows[0]?.[2] ?? '')
+      const word = (blob.match(/[A-Za-z]{5,}/g) ?? []).sort((a, b) => b.length - a.length)[0] ?? 'the'
+      const localSource = `local:${sourceId}`
+      const localSearch = await run(tools, 'archive_search', { q: word, source: localSource, limit: 5 })
+      const localRows = (localSearch.text ?? '').split('\n').filter((line) => /^\d{4}-\d{2}-\d{2} · /.test(line))
+      const localId = localRows.map((line) => line.split(' · ').pop()).find((x) => x.startsWith('local:'))
+      check(
+        'a local:<sourceId> search returns local ids verbatim',
+        Boolean(localSearch.text && /source local:/.test(localSearch.text) && localId),
+        localId ? localId.slice(0, 72) + '…' : firstLine(localSearch.text ?? localSearch.error),
+      )
+      const localMonth = (localRows[0] ?? '').slice(0, 7)
+      const allSearch = await run(tools, 'archive_search', { q: word, month: localMonth || undefined, limit: 30 })
+      check(
+        'the default all view includes local photos',
+        Boolean(allSearch.text?.includes(`local:${sourceId}:`)),
+        firstLine(allSearch.text ?? allSearch.error),
+      )
+      const localPhoto = localId ? await run(tools, 'archive_photo', { id: localId, source: localSource }) : null
+      check(
+        'a local photo is read by its full id and its URL is percent-encoded as a whole',
+        Boolean(
+          localPhoto?.text &&
+            localPhoto.text.includes(`source local:${sourceId}`) &&
+            localPhoto.text.includes(`/thumb/full/local%3A${sourceId}%3A`) &&
+            localPhoto.text.includes('%2F'),
+        ),
+        localId ? `${localPhoto?.ms} ms` : 'no local id to read',
+      )
+    }
+    check(
+      'a local id is never shortened to a pNNNN alias',
+      mod.internals.aliasOf('local:src:2008/a!123') === 'local:src:2008/a!123' &&
+        mod.internals.photoCandidates('local:src:2008/a!123', { idPrefix: '', photos: [] })[0] === 'local:src:2008/a!123',
+      '',
+    )
+  }
+
+  {
+    // ?w= is live: a bad width is a 400, a good one reports what it delivered.
+    const base = mod.internals.resolveConfig({}).baseUrl
+    const id = '2EDA5BB960073185!2615'
+    const bad = await fetch(`${base}/thumb/full/${encodeURIComponent(id)}?w=abc`)
+    const badBody = await bad.json().catch(() => ({}))
+    check(
+      '?w= with a non-number is a 400 naming the range',
+      bad.status === 400 && typeof badBody.error === 'string' && typeof badBody.accepted === 'string',
+      `HTTP ${bad.status}`,
+    )
+    const good = await fetch(`${base}/thumb/full/${encodeURIComponent(id)}?w=1920`)
+    check(
+      '?w=1920 answers 200 and reports the delivered width',
+      good.status === 200 && good.headers.get('x-image-width') === '1920',
+      `HTTP ${good.status} · X-Image-Width ${good.headers.get('x-image-width')}`,
+    )
+  }
+
+  // Offline, a local source is read from its own mirror (local/sources/<id>/…).
+  {
+    const localMirror = await mkdtemp(join(tmpdir(), 'archive-local-'))
+    try {
+      const srcId = 'SRC00001'
+      const id = `local:${srcId}:dir/photo!123`
+      const at = '2020-03-05T10:00:00.000Z'
+      await mkdir(join(localMirror, 'local', 'sources', srcId, 'photos'), { recursive: true })
+      await writeFile(
+        join(localMirror, 'local', 'sources', srcId, 'index.json'),
+        JSON.stringify({
+          schemaVersion: 14,
+          generatedAt: at,
+          months: [{ month: '2020-03', label: 'March 2020', photoCount: 1, representativeCount: 1, analyzedCount: 1, coverPhotoId: null }],
+          sections: [],
+        }),
+      )
+      await writeFile(
+        join(localMirror, 'local', 'sources', srcId, 'search.json'),
+        JSON.stringify({
+          schemaVersion: 2,
+          builtAt: at,
+          idPrefix: '',
+          photos: [[id, '2020-03-05', 'a zebra crossing on a wet street', 'zebra']],
+          days: [],
+          trips: [],
+        }),
+      )
+      await writeFile(
+        join(localMirror, 'local', 'sources', srcId, 'photos', '2020-03.json'),
+        JSON.stringify({
+          month: '2020-03',
+          generatedAt: at,
+          photos: {
+            [id]: {
+              id,
+              fileName: 'photo!123',
+              oneDrivePath: '',
+              source: { kind: 'local', sourceId: srcId, relativePath: 'dir/photo!123' },
+              month: '2020-03',
+              takenAt: at,
+              width: 100,
+              height: 80,
+              bytes: 1000,
+              caption: 'a zebra crossing on a wet street',
+              tags: ['zebra'],
+            },
+          },
+        }),
+      )
+      const localTools = await mount(mod, { baseUrl: DEAD, dataDir: localMirror, cacheTtlMs: 0 })
+      const found = await run(localTools, 'archive_search', { q: 'zebra', source: `local:${srcId}` })
+      check(
+        'offline, a local source reads its own mirror',
+        Boolean(found.text?.includes(id) && /⚠/.test(found.text)),
+        firstLine(found.text ?? found.error),
+      )
+      const pic = await run(localTools, 'archive_photo', { id, source: `local:${srcId}` })
+      check(
+        'offline, a local id is used verbatim and percent-encoded in URLs',
+        Boolean(
+          pic.text &&
+            pic.text.includes(`source local:${srcId}`) &&
+            pic.text.includes(`/thumb/full/local%3A${srcId}%3A`) &&
+            pic.text.includes('photo!123'),
+        ),
+        firstLine(pic.text ?? pic.error),
+      )
+    } finally {
+      await rm(localMirror, { recursive: true, force: true })
+    }
+  }
+
+  // A composite local trip reads its own sourceGroup, and the composite
+  // translation wrapper (onedrive + locals) is merged with prefixed tripOwner.
+  {
+    const { textKey } = mod.internals
+    const fake = await serveWith((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (url.pathname === '/archive/local/view/i18n/zh-Hans/index') {
+        res.end(
+          JSON.stringify({
+            onedrive: {
+              lang: 'zh-Hans',
+              sourceLang: 'en',
+              generatedAt: 'x',
+              entries: { [textKey('cloud text')]: { t: '云端', via: 'mt' } },
+            },
+            locals: {
+              SRC00001: {
+                lang: 'zh-Hans',
+                sourceLang: 'en',
+                generatedAt: 'x',
+                entries: { [textKey('local text')]: { t: '本地', via: 'mt' } },
+                tripOwner: { 'trip-x': { name: '本地行程' } },
+              },
+            },
+          }),
+        )
+      } else if (url.pathname === '/archive/local/view/index') {
+        res.end(
+          JSON.stringify({
+            schemaVersion: 14,
+            generatedAt: 'x',
+            months: [],
+            sections: [
+              {
+                id: 'local:SRC00001:trip-x',
+                kind: 'trip',
+                name: 'Local trip',
+                startDate: '2020-03-05',
+                endDate: '2020-03-05',
+                narrative: null,
+                places: [],
+                narrativeGeneratedAt: null,
+                days: [
+                  {
+                    date: '2020-03-05',
+                    place: 'X',
+                    summary: 'cloud text',
+                    photoIds: ['local:SRC00001:a.jpg'],
+                    segments: [],
+                    summarizedPhotoIds: [],
+                    sourceGroups: [
+                      { kind: 'onedrive', sectionId: 'trip-x', sectionKind: 'trip', sectionName: 'T', place: 'X', summary: 'cloud text', note: null, edits: null, segments: [], photoIds: [] },
+                      { kind: 'local', sourceId: 'SRC00001', sectionId: 'local:SRC00001:trip-x', sectionKind: 'trip', sectionName: 'T', place: 'X', summary: 'local text', note: null, edits: null, segments: [], photoIds: ['local:SRC00001:a.jpg'] },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        )
+      } else {
+        res.end('{}')
+      }
+    })
+    const fakeTools = await mount(mod, { baseUrl: fake.baseUrl, cacheTtlMs: 0 })
+    const t = await run(fakeTools, 'archive_trip', { id: 'local:SRC00001:trip-x', lang: 'zh-Hans', source: 'all' })
+    check(
+      'a composite local trip reads its own sourceGroup and merged translation wrapper',
+      Boolean(t.text && t.text.includes('本地行程') && t.text.includes('本地') && !t.text.includes('云端')),
+      firstLine(t.text ?? t.error),
+    )
+    await fake.close()
+  }
 
   // --- read-only guarantee ------------------------------------------------
   const source = await readFile(join(HERE, 'index.js'), 'utf8')
