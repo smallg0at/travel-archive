@@ -309,6 +309,24 @@ The browser half is verified end-to-end, including a completed real sign-in:
 tokens land in `localStorage`, the banner disappears, and the app renders signed
 in.
 
+### Installed app: direct Graph reads and remembered passphrase
+
+The phone WebView's origin is `https://archive.local` and it has no job server.
+Because that origin is a secure context, its metadata reads go straight to
+Graph; only a non-local browser that cannot reach a job server is turned away
+with `ServerUnavailableError` (`app/src/metadataAccess.ts`). Treating the
+installed app like a LAN browser left a fresh sign-in staring at the
+server-unavailable error even though the Graph session was valid.
+
+The screenshot-description passphrase can be remembered per phone through the
+`ScreenKey` bridge (Android Keystore, iOS Keychain). Settings shows loading,
+locked and unlocked states; the Remember control saves only when the passphrase
+decrypts successfully, and Forget asks inline and clears the stored value. On
+the Android emulator with a real encrypted envelope: a remembered passphrase
+survived a force-stop relaunch without prompting, and Forget removed the
+ciphertext from `screen-key.xml` and the next relaunch stayed locked. The
+passphrase itself is never written to localStorage or Preferences.
+
 ### CSS gotcha, if you add another `hidden`-toggled element
 
 It is the trap described in `docs/working-style.md` → "Watch for `display: …`

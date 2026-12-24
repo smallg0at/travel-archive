@@ -770,7 +770,25 @@ body.m .m-map.is-expanded .m-map-expand { display: none; }
 /* An authored `display` outranks the browser's `[hidden] { display: none }`,
    so the box was on screen from the start — its Unlock beside the row's. */
 .m .m-unlock[hidden] { display: none; }
-.m .m-unlock input {
+.m .m-unlock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 0 0 12px;
+}
+.m .m-unlock-actions[hidden] { display: none; }
+.m .m-remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+.m .m-remember[hidden] { display: none; }
+.m .m-remember input { width: 18px; height: 18px; accent-color: var(--accent); }
+.m .m-unlock input:not([type="checkbox"]) {
   font: inherit;
   font-size: 16px;
   min-height: 44px;
@@ -780,7 +798,7 @@ body.m .m-map.is-expanded .m-map-expand { display: none; }
   border: 1px solid var(--border);
   border-radius: var(--radius-s);
 }
-.m .m-unlock input:focus {
+.m .m-unlock input:not([type="checkbox"]):focus {
   outline: none;
   box-shadow: inset 0 -2px 0 0 var(--accent);
 }

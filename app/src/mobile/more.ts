@@ -13,12 +13,14 @@ import { note, pageBar, screen } from "./ui";
 import { isNative } from "./native";
 import { allowDevicePhotos, deviceLibrarySize, deviceStatus } from "./devicePhotos";
 import {
+  lockScreenCaptions,
   onScreenCaptions,
   screenCaptionsCount,
   screenCaptionsState,
   screenErrorText,
   unlockScreenCaptions,
 } from "../screenCaptions";
+import { screenKeyCanPersist } from "../screenKey";
 
 /**
  * Search and Settings — the two screens that are mostly someone else's
@@ -96,9 +98,9 @@ function devicePhotosRow(): HTMLElement {
  *
  * The phone reads them from OneDrive and opens them **here**, in the app — the
  * same code the desktop uses (`app/src/screenCaptions.ts`), so the plaintext
- * never crosses the network and the two surfaces cannot drift apart. The
- * phone has no key store yet, so the passphrase is asked for once and kept for
- * this session only; the row says so rather than implying it is safe.
+ * never crosses the network and the two surfaces cannot drift apart. Where the
+ * phone has its Keystore bridge, the passphrase can be kept there (opt in) and
+ * survives a force-stop; otherwise it is asked for and kept for this session.
  */
 function screenCaptionsGroup(): HTMLElement {
   const section = group(ui.mobile.screens);
@@ -106,9 +108,14 @@ function screenCaptionsGroup(): HTMLElement {
   section.body.appendChild(state);
   section.body.appendChild(Object.assign(document.createElement("p"), { className: "m-note", textContent: ui.mobile.screensWhy }));
 
+  const actions = el<HTMLDivElement>(`<div class="m-unlock-actions"></div>`);
   const unlock = el<HTMLButtonElement>(`<button type="button" class="m-primary"></button>`);
   unlock.textContent = ui.generate.screensUnlock;
-  section.body.appendChild(unlock);
+  const forget = el<HTMLButtonElement>(`<button type="button" class="m-link"></button>`);
+  forget.textContent = ui.generate.screensForget;
+  forget.hidden = true;
+  actions.append(unlock, forget);
+  section.body.appendChild(actions);
 
   const box = el<HTMLDivElement>(`<div class="m-unlock"></div>`);
   box.hidden = true;
@@ -119,17 +126,34 @@ function screenCaptionsGroup(): HTMLElement {
   // save the cloud API key under the same name.
   const input = el<HTMLInputElement>(`<input type="password" autocomplete="current-password" spellcheck="false" />`);
   input.placeholder = ui.generate.screensPassEnter;
+  const rememberRow = el<HTMLLabelElement>(`<label class="m-remember" hidden></label>`);
+  const remember = el<HTMLInputElement>(`<input type="checkbox" checked />`);
+  rememberRow.append(remember, document.createTextNode(` ${ui.generate.screensRememberPhone}`));
   const go = el<HTMLButtonElement>(`<button type="button" class="m-primary"></button>`);
   go.textContent = ui.generate.screensUnlock;
   const cancel = el<HTMLButtonElement>(`<button type="button" class="m-link"></button>`);
   cancel.textContent = ui.common.cancel;
   const result = Object.assign(document.createElement("p"), { className: "m-note" });
-  box.append(input, go, result, cancel);
+  box.append(input, rememberRow, go, result, cancel);
   section.body.appendChild(box);
 
+  const forgetBox = el<HTMLDivElement>(`<div class="m-unlock"></div>`);
+  forgetBox.hidden = true;
+  const forgetNote = Object.assign(document.createElement("p"), { className: "m-note", textContent: ui.generate.screensForgetConfirm });
+  const forgetActions = el<HTMLDivElement>(`<div class="m-unlock-actions"></div>`);
+  const forgetCancel = el<HTMLButtonElement>(`<button type="button" class="m-link"></button>`);
+  forgetCancel.textContent = ui.common.cancel;
+  const forgetYes = el<HTMLButtonElement>(`<button type="button" class="m-primary"></button>`);
+  forgetYes.textContent = ui.generate.screensForgetYes;
+  forgetActions.append(forgetCancel, forgetYes);
+  forgetBox.append(forgetNote, forgetActions);
+  section.body.appendChild(forgetBox);
+
   const value = state.querySelector(".m-setting-value")!;
-  /** The form is open: its own button is the only one, so the row's is hidden. */
+  /** The form is open; its own button is the only one, so the row's is hidden. */
   let asking = false;
+  /** The inline Forget confirmation is open. */
+  let confirming = false;
   const paint = (): void => {
     const s = screenCaptionsState();
     if (s.status === "ready") {
@@ -141,7 +165,11 @@ function screenCaptionsGroup(): HTMLElement {
     } else {
       value.textContent = ui.generate.screensLocked;
     }
-    unlock.hidden = asking || s.status === "ready" || s.status === "unavailable";
+    const open = s.status === "ready";
+    unlock.hidden = asking || open || s.status === "unavailable";
+    forget.hidden = !open || confirming;
+    actions.hidden = unlock.hidden && forget.hidden;
+    forgetBox.hidden = !confirming;
   };
   onScreenCaptions(paint);
   paint();
@@ -150,6 +178,12 @@ function screenCaptionsGroup(): HTMLElement {
     asking = true;
     box.hidden = false;
     result.textContent = "";
+    result.classList.remove("tone-warn");
+    // The checkbox is a promise only a surface with a key store can keep.
+    void screenKeyCanPersist().then((can) => {
+      rememberRow.hidden = !can;
+      remember.checked = can;
+    });
     paint();
     input.focus();
   });
@@ -158,14 +192,16 @@ function screenCaptionsGroup(): HTMLElement {
     box.hidden = true;
     input.value = "";
     result.textContent = "";
+    result.classList.remove("tone-warn");
     paint();
   };
   cancel.addEventListener("click", closeBox);
   const tryUnlock = async (): Promise<void> => {
     if (!input.value) return;
     go.disabled = true;
+    result.classList.remove("tone-warn");
     result.textContent = ui.generate.screensOpening;
-    const opened = await unlockScreenCaptions(input.value, false);
+    const opened = await unlockScreenCaptions(input.value, !rememberRow.hidden && remember.checked);
     go.disabled = false;
     if (opened.status === "ready") {
       closeBox();
@@ -177,6 +213,7 @@ function screenCaptionsGroup(): HTMLElement {
         code: opened.error.code,
         params: opened.error.params,
       });
+      result.classList.add("tone-warn");
     }
   };
   go.addEventListener("click", () => void tryUnlock());
@@ -184,6 +221,25 @@ function screenCaptionsGroup(): HTMLElement {
     if (event.key !== "Enter") return;
     event.preventDefault();
     void tryUnlock();
+  });
+
+  forget.addEventListener("click", () => {
+    confirming = true;
+    paint();
+    forgetCancel.focus();
+  });
+  forgetCancel.addEventListener("click", () => {
+    confirming = false;
+    paint();
+  });
+  forgetYes.addEventListener("click", () => {
+    forgetYes.disabled = true;
+    void lockScreenCaptions().finally(() => {
+      forgetYes.disabled = false;
+      confirming = false;
+      closeBox();
+      paint();
+    });
   });
   return section.section;
 }

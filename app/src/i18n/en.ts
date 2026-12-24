@@ -451,20 +451,25 @@ export const en = {
     notifyTestFailed: "Not sent:",
     remote: "Remote access",
     remoteNote:
-      "Controls network access to the archive server. Other devices need the shared password to read; changes can only be made on this computer. Restart to apply saved changes.",
+      "Controls network access to the archive server. Network reading needs a shared password, and changes can only be made on this computer. Restart to apply saved changes.",
     remoteHost: "Listening on",
     remotePassword: "Shared password",
     remoteLogFile: "Log file",
     remotePasswordSet: "Set",
     remotePasswordUnset: "Not set",
     remoteExpose: "Let this network read the archive",
-    remoteOpen: "Open to the network without a password; anyone on this network can read the archive",
+    remoteOpen:
+      "Open to the network without a password because ARCHIVE_ALLOW_OPEN=1 is set. Anyone on this network can read the archive.",
+    remoteRefused:
+      "Saved to allow network reading without a password. Network reading needs a shared password, so this will not take effect until you set one.",
+    remotePasswordRequired: "Set and save a shared password before allowing network reading.",
+    remotePasswordClearBlocked: "Turn off network reading before clearing the shared password.",
     remoteSaved: (what: string) => `Saved settings differ from what is running (restart to apply): ${what}`,
     remoteNewPassword: "New password",
     remoteSetPassword: "Save password",
     remoteClearPassword: "Clear password",
     remoteLocalOnly:
-      "Reachable on this machine only. Allow network reading and restart to open it from a phone or another computer.",
+      "Reachable on this computer only. Set a shared password, allow network reading, and restart to open it from a phone or another computer.",
     remoteOpenHere: "Open this in a browser, or scan the code beside an address for the phone layout:",
     remoteQr: "Show the QR code",
     remoteQrTitle: "Scan this on the phone",
@@ -1016,7 +1021,7 @@ export const en = {
     offlineKept: "Kept copies",
     screens: "Screenshot descriptions",
     screensWhy:
-      "Private screenshots are described on your computer and locked with a passphrase before upload. Enter the passphrase once per session to read them on this phone.",
+      "Private screenshots are described on your computer and locked with a passphrase before upload. Enter the passphrase once to read them here; turn on remembering to keep it in this phone's key store.",
     autoCacheWhy:
       "Downloads month indexes in the background so the library opens offline. Photos stay in OneDrive and load as you scroll.",
     cacheMonths: (kept: number, total: number) => `${num(kept)} of ${num(total)} months kept`,

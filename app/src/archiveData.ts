@@ -2,7 +2,8 @@ import type { ArchiveIndexFile, HomeIndexFile, PhotoShard, SearchIndexFile } fro
 import { DEFAULT_METADATA_FOLDER, SCHEMA_VERSION } from "@travel-archive/shared";
 import { getAccessToken, TokenRenewalError } from "./msAuth";
 import { GRAPH_BYTES_TIMEOUT_MS, graphFetch } from "./graphHttp";
-import { isLocalMachine } from "./backend";
+import { hasJobServer, isLocalMachine } from "./backend";
+import { canReadGraphDirect } from "./metadataAccess";
 import { fetchLocalArchiveFile, localArchiveJson } from "./backend";
 import type { TranslationFile } from "@travel-archive/shared";
 import {
@@ -103,7 +104,7 @@ async function fetchMetadataJson<T>(fileName: string, localPath: string): Promis
   // have, so the attempt would fail as `crypto_nonexistent` rather than as a
   // sign-in prompt. Say the true thing instead — the server this page came from
   // is the only source, and it is not answering.
-  if (!isLocalMachine) {
+  if (!canReadGraphDirect(isLocalMachine, hasJobServer)) {
     throw new ServerUnavailableError(fileName);
   }
 
