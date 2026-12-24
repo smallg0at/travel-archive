@@ -169,7 +169,9 @@ PowerShell's `$ErrorActionPreference = 'SilentlyContinue'` discards a native
 command's stderr under redirection (measured), which is how the reason a restart
 failed once vanished without a trace. The same file carries the device-code
 prompt when interactive sign-in is needed; `token-cache.json`'s mtime says
-whether it was completed.
+whether it was completed. Per-request lines are off by default; set
+`LOG_REQUESTS=1` and restart the server to append `method path status
+remoteAddress` for every finished request (query strings are omitted).
 
 **Reading the loop-lag line.** `monitorEventLoopDelay` measures wall clock, so a
 system sleep is reported as a stall: `event loop lagged 24481314ms — no job

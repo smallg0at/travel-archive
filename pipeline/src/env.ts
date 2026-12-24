@@ -150,6 +150,9 @@ function readEnv() {
     /** The shared password a remote reader types once. Unset means no gate. */
     archivePassword: fromEnv("ARCHIVE_PASSWORD"),
 
+    /** Opt-in one-line request log in serve.log; query strings are omitted. */
+    logRequests: fromEnv("LOG_REQUESTS") === "1",
+
     /**
      * How many photos `analyze` captions at once.
      *

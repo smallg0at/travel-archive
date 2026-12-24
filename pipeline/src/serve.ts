@@ -15,6 +15,7 @@ import { appDistIndex, serveApp } from "./staticApp.js";
 import { initProxyDispatcher } from "./proxy.js";
 import { importLegacyPassphrase } from "./screenKeyStore.js";
 import { json, cors, readJsonBody, BadRequest, type Route } from "./server/http.js";
+import { attachRequestLog } from "./server/requestLog.js";
 import { isReadOnlyPost } from "./server/readOnlyPost.js";
 import type { RouteContext } from "./server/routes/context.js";
 import { systemRoutes } from "./server/routes/system.js";
@@ -79,6 +80,7 @@ void importLegacyPassphrase()
   .catch((err: Error) => console.error(`screen passphrase migration: ${err.message}`));
 
 const server = createServer(async (req, res) => {
+  if (env.logRequests) attachRequestLog(req, res);
   cors(req, res, exposed);
   if (req.method === "OPTIONS") {
     res.writeHead(204);
