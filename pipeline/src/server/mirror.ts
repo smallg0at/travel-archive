@@ -18,6 +18,7 @@ import { downloadMetadataJson } from "../graph.js";
 import { withArchiveLock } from "../lock.js";
 import { env } from "../env.js";
 import { loadIndex } from "../archiveStore.js";
+import { parseArchiveJson, validateArchiveIndex } from "../archiveSchema.js";
 import * as jobs from "./jobs.js";
 
 /**
@@ -45,7 +46,9 @@ export async function archiveStatus(): Promise<ArchiveStatus> {
   }
 
   const local = await readLocalJson("index.json");
-  const index = local ? (JSON.parse(local) as ArchiveIndexFile) : await loadIndex(token);
+  const index = local
+    ? validateArchiveIndex(parseArchiveJson(local, "data/index.json"), "data/index.json")
+    : await loadIndex(token);
   const months = index.months.map((m) => ({
     month: m.month,
     photoCount: m.photoCount,

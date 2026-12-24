@@ -31,12 +31,24 @@ export function isModelNotLoadedBody(body: string): boolean {
   return /no model loaded|model[_ ]not[_ ]loaded/i.test(body);
 }
 
+/**
+ * A 4xx whose body blames the requested structured-output mode itself.
+ *
+ * That is not one awkward batch: every single-photo retry would send the same
+ * `response_format` and fail the same way. Classifying it as systemic keeps
+ * the batch fallback from degrading into N identical rejected calls (and
+ * reporting the photos as skipped rather than failed).
+ */
+function isResponseFormatRejection(body: string): boolean {
+  return /response_format|json_schema|json_object|structured[ -]?outputs?|unsupported.{0,40}(?:response[_ ]?format|schema)/i.test(body);
+}
+
 function isSystemicStatus(status: number, body: string): boolean {
   if (isModelNotLoadedBody(body)) return true;
   // These three are the request-level rejections a batch can provoke (too
   // many images, one image rejected, a payload too large) while single photos
   // still succeed.
-  if (status === 400 || status === 413 || status === 422) return false;
+  if (status === 400 || status === 413 || status === 422) return isResponseFormatRejection(body);
   return true;
 }
 

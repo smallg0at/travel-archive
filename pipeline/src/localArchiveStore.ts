@@ -2,6 +2,7 @@ import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { dataFile } from "./paths.js";
 import { writeFileAtomic } from "./atomicWrite.js";
+import { parseArchiveJson, validateArchiveIndex, validatePhotoShard } from "./archiveSchema.js";
 import type { ArchiveIndexFile, HomeIndexFile, PhotoShard, SearchIndexFile, TranslationFile } from "@travel-archive/shared";
 import { CONTENT_LANGUAGES, SCHEMA_VERSION } from "@travel-archive/shared";
 import { assertNotShrinking, indexRecords, shardRecords } from "./writeGuard.js";
@@ -135,7 +136,7 @@ function isNotFound(error: unknown): boolean {
  * records why: a failed read that became "nothing there" once let a scan rewrite
  * a 33,059-record index from a single month. Local data deserves the same rule.
  */
-async function readJson<T>(file: string): Promise<T | null> {
+async function readJson(file: string): Promise<unknown | null> {
   let text: string;
   try {
     text = await readFile(file, "utf-8");
@@ -144,11 +145,7 @@ async function readJson<T>(file: string): Promise<T | null> {
     throw error;
   }
 
-  try {
-    return JSON.parse(text) as T;
-  } catch (error) {
-    throw new Error(`Local archive file is not valid JSON: ${file}`, { cause: error });
-  }
+  return parseArchiveJson(text, file);
 }
 
 /** Refuse an unpartitioned authoritative file instead of presenting it as an empty source. */
@@ -180,8 +177,9 @@ export function emptyLocalShard(month: string): PhotoShard {
 
 /** The local index, or an empty one when no local source has been indexed yet. */
 export async function loadLocalIndex(sourceId: string): Promise<ArchiveIndexFile> {
-  const existing = await readJson<ArchiveIndexFile>(sourcePath(sourceId, LOCAL_INDEX_FILE));
-  if (!existing) {
+  const label = `data/local/${LOCAL_SOURCES_DIR}/${sourceId}/${LOCAL_INDEX_FILE}`;
+  const raw = await readJson(sourcePath(sourceId, LOCAL_INDEX_FILE));
+  if (raw === null) {
     await assertNoLegacyLocalFile(LOCAL_INDEX_FILE);
     await assertNoLegacyLocalFile(LOCAL_PHOTOS_DIR);
     await assertNoLegacyLocalFile("trips.json");
@@ -189,12 +187,7 @@ export async function loadLocalIndex(sourceId: string): Promise<ArchiveIndexFile
     return emptyLocalIndex();
   }
 
-  if (existing.schemaVersion > SCHEMA_VERSION) {
-    throw new Error(
-      `data/local/${LOCAL_SOURCES_DIR}/${sourceId}/${LOCAL_INDEX_FILE} is schema v${existing.schemaVersion}, newer than this build's v${SCHEMA_VERSION}. ` +
-        `Update the pipeline rather than overwriting the local store.`,
-    );
-  }
+  const existing = validateArchiveIndex(raw, label);
   assertIndexSource(existing, sourceId);
   return existing;
 }
@@ -214,7 +207,7 @@ export async function saveLocalIndex(sourceId: string, index: ArchiveIndexFile):
 
 /** The local map index, or null until local place data has been derived. */
 export async function loadLocalHomeIndex(sourceId: string): Promise<HomeIndexFile | null> {
-  const existing = await readJson<HomeIndexFile>(sourcePath(sourceId, LOCAL_HOME_FILE));
+  const existing = (await readJson(sourcePath(sourceId, LOCAL_HOME_FILE))) as HomeIndexFile | null;
   if (existing && existing.schemaVersion > HOME_SCHEMA) {
     throw new Error(
       `data/local/${LOCAL_SOURCES_DIR}/${sourceId}/${LOCAL_HOME_FILE} is schema v${existing.schemaVersion}, newer than this build's v${HOME_SCHEMA}.`,
@@ -238,19 +231,16 @@ export async function saveLocalHomeIndex(sourceId: string, file: HomeIndexFile):
 /** One month of local records, or an empty shard when it has never been scanned. */
 export async function loadLocalShard(sourceId: string, month: string): Promise<PhotoShard> {
   const validMonth = validateLocalMonth(month);
-  const existing = await readJson<PhotoShard>(shardPath(sourceId, validMonth));
-  if (!existing) {
+  const label = `data/local/${LOCAL_SOURCES_DIR}/${sourceId}/${LOCAL_PHOTOS_DIR}/${validMonth}.json`;
+  const raw = await readJson(shardPath(sourceId, validMonth));
+  if (raw === null) {
     await assertNoLegacyLocalFile(LOCAL_PHOTOS_DIR, `${validMonth}.json`);
     return emptyLocalShard(validMonth);
   }
 
   // A file in this month's slot that claims another month is corruption, not a
   // shard to merge: silently returning it would put records under the wrong key.
-  if (existing.month !== validMonth) {
-    throw new Error(
-      `data/local/${LOCAL_PHOTOS_DIR}/${validMonth}.json holds month ${JSON.stringify(existing.month)}; expected ${validMonth}.`,
-    );
-  }
+  const existing = validatePhotoShard(raw, label, validMonth);
   assertShardSource(existing, sourceId);
   return existing;
 }
@@ -283,7 +273,7 @@ export async function saveLocalShard(sourceId: string, shard: PhotoShard): Promi
 
 /** The local search index, or null when it has not been built yet. */
 export async function loadLocalSearchIndex(sourceId: string): Promise<SearchIndexFile | null> {
-  return readJson<SearchIndexFile>(sourcePath(sourceId, LOCAL_SEARCH_FILE));
+  return (await readJson(sourcePath(sourceId, LOCAL_SEARCH_FILE))) as SearchIndexFile | null;
 }
 
 /**
@@ -333,7 +323,7 @@ export function emptyLocalTranslations(sourceId: string, lang: string, part: str
 /** Reads only `data/local/i18n`; a missing sidecar is an empty local file. */
 export async function loadLocalTranslations(sourceId: string, lang: string, part: string): Promise<TranslationFile> {
   const filePath = translationPath(sourceId, lang, part);
-  const file = await readJson<TranslationFile>(filePath);
+  const file = (await readJson(filePath)) as TranslationFile | null;
   if (!file) {
     const validLang = validateLocalLanguage(lang);
     if (part === "index") await assertNoLegacyLocalFile("i18n", validLang, "index.json");

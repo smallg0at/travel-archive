@@ -118,9 +118,30 @@ matches `AI_PROVIDER` in `.env`.
 - `providers/gemini.ts` — Google's SDK with a server-enforced `responseSchema`, and the only provider with a Batch API. **Verified working** against the real API (`pipeline/scripts/smoke-gemini.mjs` — run it any time after changing this file to sanity-check without needing OneDrive access). Default model is `gemini-3.7-flash`.
 - `providers/openaiCompatible.ts` — every service that speaks Chat Completions with `image_url` data URLs: DeepSeek (default when `AI_PROVIDER` is unset), SiliconFlow, DashScope, Zhipu, Moonshot, OpenRouter, and local Ollama / LM Studio / Unsloth Desktop. Adding one is an entry in the preset table in `providers/index.ts`, not a new module. Unsloth Desktop uses its local OpenAI-compatible endpoint on port 8888 (its default; override with `UNSLOTH_BASE_URL` when the port was changed in Unsloth) and requires an API key made in Unsloth's Settings → API (`UNSLOTH_API_KEY`). Unsloth Desktop loading is handled by `providers/unslothLoader.ts`: before a job it ensures the configured local GGUF is resident (8K context, two parallel slots, `--mmproj-offload`), and when a request answers `No model loaded` it reloads and retries once instead of failing the photos. A model spec may carry a quantization suffix (`repo:UD-IQ3_XXS`): the loader matches it against Unsloth's loaded model and quant, passes `gguf_variant` to `/v1/load`, and accepts a complete (`partial: false`) Hugging Face cached GGUF listed by `/api/models/local`. Caption batches fall back to per-image requests only for malformed/short replies or batch-level 400/413/422 rejections; systemic failures stop local analysis after three in a row.
 
+`jsonMode` on an OpenAI-compatible preset has three values: `response_format` (the default, sending `{"type":"json_object"}`), `prompt` (sending no `response_format`; LM Studio and Unsloth Desktop), and `json_schema` (sending `{"type":"json_schema","json_schema":{"name","strict":true,"schema"}}` with the call's own strict JSON Schema — caption, caption batch, translate, day summary/trip summary, derived from the same shapes Gemini enforces via `providers/responseSchemas.ts`). No preset defaults to `json_schema` yet because support and local structured-output quality vary by vendor/model and are unmeasured here; opt in per provider with `<PROVIDER>_JSON_MODE=json_schema` (for example `LMSTUDIO_JSON_MODE=json_schema`), or override back to `prompt` / `response_format`. A 400/413/422 that rejects `response_format` or the schema itself is treated as systemic and stops a caption batch instead of degrading to per-image calls; ordinary batch-level 400/413/422 rejections and malformed/short replies still fall back to single images.
+
 To add another provider (a local model, a different vendor): implement
 `captionPhoto` and `summarizeDay` per the `AiProvider` interface in a new
 `providers/<name>.ts`, and add a case to the switch in `providers/index.ts`.
+
+### Local day-summary context preflight
+
+A local day summary can overflow the model's loaded context because organize
+sends the whole day's captions at once (LO34). For local presets only
+(`scope: "local"` in the preset table), `planOrganize` / `planLocalOrganize`
+attach a `contextPreflight` to the plan, and both organize runs log an explicit
+warning **before the first model call** naming the days that are likely not to
+fit. The estimate is deliberately conservative and transparent: the exact
+day-summary request text (`providers/summarise.ts`, including the JSON shape
+instruction) is measured in characters and divided by 3
+(`DAY_PROMPT_CHARS_PER_TOKEN`), and compared with 8192 tokens by default.
+Unsloth's 8192 is treated as known (the loader enforces it); Ollama and
+LM Studio default to an **assumed** 8192 marked uncertain, because the pipeline
+cannot see their loaded window. Set `LOCAL_CONTEXT_TOKENS` (or pass an explicit
+test override) when the local model is loaded with a different window. The
+preflight only warns: overflow days are still sent, existing summaries are
+never rewritten because of it, and cloud providers return no preflight and are
+not checked at all.
 
 ## Trips vs. everyday
 

@@ -42,7 +42,9 @@ export interface UnslothLoaderOptions {
   fetchImpl?: typeof fetch;
 }
 
-const DEFAULT_MAX_SEQ_LENGTH = 8192;
+/** Context window Unsloth Desktop is loaded with unless a loader option overrides it. */
+export const DEFAULT_UNSLOTH_MAX_SEQ_LENGTH = 8192;
+const DEFAULT_MAX_SEQ_LENGTH = DEFAULT_UNSLOTH_MAX_SEQ_LENGTH;
 const DEFAULT_PARALLEL = 2;
 const DEFAULT_EXTRA_ARGS = ["--mmproj-offload"];
 const LOAD_TIMEOUT_MS = 300_000;

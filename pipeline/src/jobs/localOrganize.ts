@@ -5,7 +5,6 @@ import { env } from "../env.js";
 import { assertGazetteerReady } from "../geocodeOffline.js";
 import { loadLocalIndex, loadLocalShard, saveLocalIndex } from "../localArchiveStore.js";
 import { loadLocalTripDefinitions, readLocalTripDefinitions } from "../localTripDefs.js";
-import { detectStops } from "../stops.js";
 import { mayBeAnalyzed } from "../screenshots.js";
 import { withheldFromSummaries } from "../sensitive.js";
 import { dayKey, sameIds } from "../util.js";
@@ -17,6 +16,16 @@ import { claimOnce, decideDay, dominantPlace, type DayOutcome, type OrganizeOpti
 import type { ProgressFn } from "./analyze.js";
 import { getProvider } from "../providers/index.js";
 import type { AiProvider, DayStopInput } from "../providers/types.js";
+import {
+  buildContextPreflight,
+  buildDaySummaryInput,
+  contextPreflightMessages,
+  localContextInfo,
+  overflowDayMessage,
+  type ContextOverride,
+  type LocalContextInfo,
+  type PromptCandidate,
+} from "./contextPreflight.js";
 
 export interface LocalOrganizeDependencies {
   /** Test seam. Production gets the configured provider only when a rewrite is needed. */
@@ -24,6 +33,17 @@ export interface LocalOrganizeDependencies {
   assertGazetteerReady?: () => Promise<void>;
   /** Temporary trip range used by the local trip job; not persisted before narrative success. */
   tripRanges?: { startDate: string; endDate: string }[];
+  /**
+   * Test seam: provider id / context window for the local context preflight.
+   * Production reads `env.aiProvider` and `LOCAL_CONTEXT_TOKENS`.
+   */
+  contextOverride?: ContextOverride;
+}
+
+function resolveLocalContext(deps: Pick<LocalOrganizeDependencies, "contextOverride"> = {}): LocalContextInfo | null {
+  const override = deps.contextOverride;
+  const providerId = override?.providerId ?? env.aiProvider;
+  return localContextInfo(providerId, override ? { tokens: override.tokens, known: override.known } : undefined);
 }
 
 export interface LocalOrganizeOptions extends OrganizeOptions {
@@ -104,7 +124,10 @@ function decideLocalDays(
 }
 
 /** Free preview over local shards; it never authenticates or calls a provider. */
-export async function planLocalOrganize(opts: LocalOrganizeOptions): Promise<OrganizePlan> {
+export async function planLocalOrganize(
+  opts: LocalOrganizeOptions,
+  deps: Pick<LocalOrganizeDependencies, "contextOverride"> = {},
+): Promise<OrganizePlan> {
   const context = await localContext(opts.sourceId, true);
   const plan: OrganizePlan = {
     rewrite: 0,
@@ -116,17 +139,34 @@ export async function planLocalOrganize(opts: LocalOrganizeOptions): Promise<Org
     days: [],
     truncated: false,
   };
-  for (const { date, analyzed, outcome } of decideLocalDays(context, opts)) {
+  // Local providers get the context preflight; cloud providers skip it entirely.
+  const contextInfo = resolveLocalContext(deps);
+  const contextCandidates: PromptCandidate[] = [];
+  for (const { date, dayPhotos, analyzed, place, prior, outcome } of decideLocalDays(context, opts)) {
     if (outcome === "rewrite") {
       plan.rewrite++;
       if (plan.days.length < 300) plan.days.push({ date, analyzed: analyzed.length });
       else plan.truncated = true;
+      if (contextInfo) {
+        contextCandidates.push({
+          date,
+          analyzed: analyzed.length,
+          input: buildDaySummaryInput({
+            date,
+            place,
+            note: prior?.note ?? null,
+            dayPhotos,
+            analyzed,
+          }),
+        });
+      }
     } else if (outcome === "reuse") plan.reuse++;
     else if (outcome === "skip-no-analyzed") plan.skippedNoAnalyzed++;
     else if (outcome === "skip-out-of-scope") plan.skippedOutOfScope++;
     else if (outcome === "skip-small") plan.skippedSmall = (plan.skippedSmall ?? 0) + 1;
     else plan.skippedUndated++;
   }
+  if (contextInfo) plan.contextPreflight = buildContextPreflight(contextInfo, contextCandidates);
   return plan;
 }
 
@@ -183,6 +223,31 @@ export async function runLocalOrganize(
     message: "Summarizing local days that changed...",
   });
 
+  // Local-model context preflight before the first call: warn about days whose
+  // estimated prompt exceeds the local window, but still send every day and
+  // never rewrite an existing summary on account of the warning. Cloud
+  // providers skip this entirely.
+  const contextInfo = resolveLocalContext(deps);
+  let contextPreflight: ReturnType<typeof buildContextPreflight> | undefined;
+  if (contextInfo) {
+    const candidates: PromptCandidate[] = decisions
+      .filter((decision) => decision.outcome === "rewrite")
+      .map((decision) => ({
+        date: decision.date,
+        analyzed: decision.analyzed.length,
+        input: buildDaySummaryInput({
+          date: decision.date,
+          place: decision.place,
+          note: decision.prior?.note ?? null,
+          dayPhotos: decision.dayPhotos,
+          analyzed: decision.analyzed,
+        }),
+      }));
+    contextPreflight = buildContextPreflight(contextInfo, candidates);
+    for (const message of contextPreflightMessages(contextPreflight)) onProgress({ message });
+  }
+  const overflowByDate = new Map((contextPreflight?.overflow ?? []).map((day) => [day.date, day] as const));
+
   for (const [i, decision] of decisions.entries()) {
     if (signal?.aborted) break;
     const { date, photoIds, dayPhotos, analyzed, place, prior, outcome } = decision;
@@ -202,27 +267,18 @@ export async function runLocalOrganize(
       segments = prior?.segments ?? [];
       result.small++;
     } else if (outcome === "rewrite") {
-      const stops = detectStops(analyzed).map((stop, index) => ({
-        id: `s${index + 1}`,
-        kind: stop.kind,
-        startTime: stop.startTime,
-        endTime: stop.endTime,
-        photos: stop.photos.map((photo) => ({
-          id: photo.id,
-          caption: photo.caption ?? "",
-          tags: photo.tags,
-          contentType: photo.contentType ?? "other",
-        })),
-      }));
+      const overflowing = overflowByDate.get(date);
+      if (overflowing && contextPreflight) onProgress({ message: overflowDayMessage(contextPreflight, overflowing) });
+      const summaryInput = buildDaySummaryInput({
+        date,
+        place,
+        note,
+        dayPhotos,
+        analyzed,
+      });
+      const stops = summaryInput.stops;
       try {
-        const summarized = await provider.summarizeDay({
-          date,
-          place,
-          note,
-          timeUncertain: dayPhotos.some((photo) => photo.timeSuspect),
-          placeFromMetadataOnly: place !== null && !analyzed.some((photo) => photo.contentType === "document"),
-          stops,
-        });
+        const summarized = await provider.summarizeDay(summaryInput);
         const bySegment = new Map(summarized.segments.map((segment) => [segment.id, segment] as const));
         segments = stops.map((stop: DayStopInput) => {
           const written = bySegment.get(stop.id);

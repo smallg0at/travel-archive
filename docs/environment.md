@@ -591,3 +591,25 @@ archive (same `Content-Length`), the install exits 0 with no output, and
 the release metadata says. Verify that line rather than trusting the exit code:
 a failed download leaves no `dist/` at all, which shows up later as an install
 that "worked" but cannot launch.
+
+## Remote access requires a password (2026-12-25)
+
+**A non-loopback `ARCHIVE_HOST` without `ARCHIVE_PASSWORD` is refused at startup.**
+Both the job server (`pipeline/src/serve.ts`) and the desktop page server
+(`desktop/src/main.ts`) apply the rule in `remoteAccess.ts`/
+`resolveStartupAccess`: the listener falls back to `127.0.0.1` (loopback only),
+so the local app keeps working, and the startup log says which host was refused
+and why. A non-loopback bind with a password is unchanged, and loopback with no
+password is unchanged.
+
+**Settings and the write API refuse the same state.** `saveConfig` will not
+leave a non-loopback `ARCHIVE_HOST` on disk without `ARCHIVE_PASSWORD`, whether
+the write comes from the Remote access form or `POST /config`. Setting a
+password and allowing network reading in one request is allowed; clearing the
+password while network reading is allowed is refused until network reading is
+turned off. The Settings form shows the refusal inline.
+
+**`ARCHIVE_ALLOW_OPEN=1` is the only opt-out, and it is not in Settings.** Set
+it in the environment or by hand in `.env` to allow a network bind with no
+password. It is deliberately absent from the `WRITABLE` allowlist in
+`configStore.ts`, so the Settings page and `POST /config` cannot set it.

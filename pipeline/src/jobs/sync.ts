@@ -24,6 +24,25 @@ const INDEX_FILE = "index.json";
 const HOME_FILE = "home.json";
 const SEARCH_FILE = "search.json";
 
+/** Metadata downloads in flight during a full pull — matches SHARD_READ_CONCURRENCY. */
+const PULL_AT_ONCE = 8;
+
+/** Runs `worker` over `items` with at most PULL_AT_ONCE in flight, stopping on abort. */
+async function pullEach<T>(
+  items: T[],
+  signal: AbortSignal | undefined,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const runner = async () => {
+    while (next < items.length && !signal?.aborted) {
+      const index = next++;
+      await worker(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PULL_AT_ONCE, items.length) }, runner));
+}
+
 /** Bytes of the local metadata mirror — index plus every month shard. */
 async function metadataBytes(): Promise<number> {
   const { readdir, stat } = await import("node:fs/promises");
@@ -364,27 +383,36 @@ export async function runSync(
       // bring them: a machine that merely copies an archive has no job that
       // would rebuild them, and without them its home page and search have to
       // reach Graph.
-      for (const [file, label] of [
-        [HOME_FILE, "home"],
-        [SEARCH_FILE, "search"],
-      ] as const) {
-        const doc = await downloadMetadataJson<unknown>(token, env.metadataFolder, file);
-        if (!doc) continue;
-        await writeFile(dataFile(file), JSON.stringify(doc, null, 2), "utf-8");
-        result.metadataPulled++;
-        onProgress({ message: `Pulled ${label}` });
-      }
+      await pullEach(
+        [
+          [HOME_FILE, "home"],
+          [SEARCH_FILE, "search"],
+        ] as const,
+        signal,
+        async ([file, label]) => {
+          const doc = await downloadMetadataJson<unknown>(token, env.metadataFolder, file);
+          if (!doc) return;
+          await writeFile(dataFile(file), JSON.stringify(doc, null, 2), "utf-8");
+          result.metadataPulled++;
+          onProgress({ message: `Pulled ${label}` });
+        },
+      );
+      if (signal?.aborted) return;
 
       // Shards follow the index: only the months it names can be reached.
+      // Several are downloaded at once, up to PULL_AT_ONCE — sequentially this
+      // was one round trip per month, ~a minute before the first image.
       await mkdir(dataFile("photos"), { recursive: true });
-      for (const [i, month] of index.months.entries()) {
-        if (signal?.aborted) return;
+      let shardsDone = 0;
+      await pullEach(index.months, signal, async (month) => {
         const shard = await downloadMetadataJson(token, env.metadataFolder, `photos/${month.month}.json`);
-        if (!shard) continue;
+        if (!shard) return;
         await writeFile(dataFile(`photos/${month.month}.json`), JSON.stringify(shard, null, 2), "utf-8");
         result.metadataPulled++;
-        onProgress({ done: i + 1, total: index.months.length, message: `Pulled ${month.month}` });
-      }
+        shardsDone++;
+        onProgress({ done: shardsDone, total: index.months.length, message: `Pulled ${month.month}` });
+      });
+      if (signal?.aborted) return;
 
       // Text in a second language (jobs/translate.ts). Each language's index
       // file names the months that have caption files, so only those are
@@ -398,18 +426,22 @@ export async function runSync(
         await writeFile(dataFile(`i18n/${lang}/index.json`), JSON.stringify(text, null, 2), "utf-8");
         result.metadataPulled++;
         const parts = text.parts ?? [];
-        for (const [i, month] of parts.entries()) {
+        let partsDone = 0;
+        await pullEach(parts, signal, async (month) => {
           // The month loop above reports as it goes; this one stayed silent, so
           // a page watching the bar sat at "124/124 · Pulled 2026-10" for as
           // long as the captions took — measured ~3 minutes, indistinguishable
           // from a hang.
-          onProgress({ done: i + 1, total: parts.length, message: `Pulled ${lang} ${month}` });
           const part = await downloadMetadataJson(token, env.metadataFolder, `i18n/${lang}/photos/${month}.json`);
-          if (!part) continue;
+          partsDone++;
+          onProgress({ done: partsDone, total: parts.length, message: `Pulled ${lang} ${month}` });
+          if (!part) return;
           await writeFile(dataFile(`i18n/${lang}/photos/${month}.json`), JSON.stringify(part, null, 2), "utf-8");
           result.metadataPulled++;
-        }
+        });
+        if (signal?.aborted) return;
       }
+      if (signal?.aborted) return;
 
       const remote = await fetchItemMeta(token, env.metadataFolder, INDEX_FILE);
       await markSynced(remote?.eTag ?? null);

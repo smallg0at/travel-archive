@@ -4,6 +4,7 @@ import { writeFileAtomic } from "./atomicWrite.js";
 import type { ArchiveIndexFile, HomeIndexFile, PhotoShard, SearchIndexFile, TranslationFile } from "@travel-archive/shared";
 import { SCHEMA_VERSION } from "@travel-archive/shared";
 import { downloadMetadataJson, fetchItemMeta, listFolderFileNames, uploadMetadataJson } from "./graph.js";
+import { parseArchiveJson, validateArchiveIndex, validatePhotoShard } from "./archiveSchema.js";
 import { assertNotShrinking, indexRecords, shardRecords } from "./writeGuard.js";
 import { env } from "./env.js";
 import { markDirty, markSynced } from "./syncStore.js";
@@ -67,20 +68,15 @@ function migrate(index: ArchiveIndexFile): ArchiveIndexFile {
 }
 
 export async function loadIndex(token: string): Promise<ArchiveIndexFile> {
-  const existing = await downloadMetadataJson<ArchiveIndexFile>(token, env.metadataFolder, INDEX_FILE);
+  const existing = await downloadMetadataJson<unknown>(token, env.metadataFolder, INDEX_FILE);
   if (!existing) return emptyIndex();
 
-  if (existing.schemaVersion > SCHEMA_VERSION) {
-    throw new Error(
-      `${env.metadataFolder}/${INDEX_FILE} is schema v${existing.schemaVersion}, newer than this build's v${SCHEMA_VERSION}. ` +
-        `Update the pipeline rather than downgrading the archive.`,
-    );
+  const index = validateArchiveIndex(existing, `${env.metadataFolder}/${INDEX_FILE}`);
+  if (index.schemaVersion < SCHEMA_VERSION) {
+    console.log(`Migrating index from schema v${index.schemaVersion} to v${SCHEMA_VERSION}...`);
+    return migrate(index);
   }
-  if (existing.schemaVersion < SCHEMA_VERSION) {
-    console.log(`Migrating index from schema v${existing.schemaVersion} to v${SCHEMA_VERSION}...`);
-    return migrate(existing);
-  }
-  return existing;
+  return index;
 }
 
 export async function saveIndex(token: string, index: ArchiveIndexFile): Promise<void> {
@@ -136,7 +132,7 @@ export async function saveHomeIndex(token: string, file: HomeIndexFile): Promise
  * Graph, so the remote stays authoritative.
  */
 export async function loadShardForWriting(token: string, month: string): Promise<PhotoShard> {
-  const local = await readLocal<PhotoShard>(shardFile(month));
+  const local = await readLocalShard(shardFile(month), month);
   if (!local) return loadShard(token, month);
   if (!(await mirrorIsFresh(token, shardFile(month)))) return loadShard(token, month);
   return local;
@@ -181,7 +177,7 @@ async function mirrorIsFresh(token: string, fileName: string): Promise<boolean> 
  * skip that.
  */
 export async function loadIndexForWriting(token: string): Promise<ArchiveIndexFile> {
-  const local = await readLocal<ArchiveIndexFile>(INDEX_FILE);
+  const local = await readLocalIndex(INDEX_FILE);
   if (!local) return loadIndex(token);
   if (local.schemaVersion !== SCHEMA_VERSION) return loadIndex(token);
   if (!(await mirrorIsFresh(token, INDEX_FILE))) return loadIndex(token);
@@ -199,8 +195,9 @@ async function fileMtime(fileName: string): Promise<number | null> {
 
 /** One month's photo records. Returns an empty shard if that month has never been scanned. */
 export async function loadShard(token: string, month: string): Promise<PhotoShard> {
-  const existing = await downloadMetadataJson<PhotoShard>(token, env.metadataFolder, shardFile(month));
-  return existing ?? { month, generatedAt: new Date().toISOString(), photos: {} };
+  const existing = await downloadMetadataJson<unknown>(token, env.metadataFolder, shardFile(month));
+  if (!existing) return { month, generatedAt: new Date().toISOString(), photos: {} };
+  return validatePhotoShard(existing, `${env.metadataFolder}/${shardFile(month)}`, month);
 }
 
 /**
@@ -223,7 +220,8 @@ export async function saveShard(token: string, shard: PhotoShard, opts: { upload
 }
 
 /**
- * A metadata file from the local mirror, or null when it is not there.
+ * A metadata file from the local mirror, parsed JSON only, or null when it is
+ * not there. A corrupt mirror is an error naming the file, never "missing".
  *
  * `saveIndex` and `saveShard` write local first and upload second, so anything
  * this machine has written is here — the same guarantee `/archive/index` in
@@ -232,12 +230,26 @@ export async function saveShard(token: string, shard: PhotoShard, opts: { upload
  * stale by a run on another machine would otherwise be merged onto and
  * uploaded over the newer copy.
  */
-async function readLocal<T>(fileName: string): Promise<T | null> {
+async function readLocalJson(fileName: string): Promise<unknown | null> {
+  let text: string;
   try {
-    return JSON.parse(await readFile(dataFile(fileName), "utf-8")) as T;
-  } catch {
-    return null;
+    text = await readFile(dataFile(fileName), "utf-8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
   }
+  return parseArchiveJson(text, `data/${fileName}`);
+}
+
+async function readLocalIndex(fileName: string): Promise<ArchiveIndexFile | null> {
+  const raw = await readLocalJson(fileName);
+  return raw === null ? null : validateArchiveIndex(raw, `data/${fileName}`);
+}
+
+async function readLocalShard(fileName: string, month: string): Promise<PhotoShard | null> {
+  const raw = await readLocalJson(fileName);
+  return raw === null ? null : validatePhotoShard(raw, `data/${fileName}`, month);
 }
 
 /* --- Content in a second language (see TranslationFile) ------------------ */
@@ -263,7 +275,8 @@ export async function loadTranslations(token: string, lang: string, part: string
 
 /** The mirror's copy alone, or null — for a read that must not cost a round trip per file. */
 export async function readTranslationsLocal(lang: string, part: string): Promise<TranslationFile | null> {
-  return readLocal<TranslationFile>(translationFile(lang, part));
+  const raw = await readLocalJson(translationFile(lang, part));
+  return raw === null ? null : (raw as TranslationFile);
 }
 
 /** Read-only load: the mirror if it has it, Graph if not. */
@@ -333,7 +346,7 @@ export async function translationParts(token: string, lang: string): Promise<str
 
 /** Read-only shard load: the mirror if it has it, Graph if not. */
 export async function loadShardForReading(token: string, month: string): Promise<PhotoShard> {
-  const local = await readLocal<PhotoShard>(shardFile(month));
+  const local = await readLocalShard(shardFile(month), month);
   return local ?? (await loadShard(token, month));
 }
 
@@ -348,12 +361,12 @@ export async function loadShardForReading(token: string, month: string): Promise
  * are not the ones the plan needs anyway.
  */
 export async function readShardMirror(month: string): Promise<PhotoShard | null> {
-  return readLocal<PhotoShard>(shardFile(month));
+  return readLocalShard(shardFile(month), month);
 }
 
 /** Read-only index load: the mirror if it has it, Graph if not. */
 export async function loadIndexForReading(token: string): Promise<ArchiveIndexFile> {
-  const local = await readLocal<ArchiveIndexFile>(INDEX_FILE);
+  const local = await readLocalIndex(INDEX_FILE);
   return local ?? (await loadIndex(token));
 }
 

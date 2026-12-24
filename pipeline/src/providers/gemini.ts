@@ -1,4 +1,4 @@
-import { GoogleGenAI, MediaResolution, Type } from "@google/genai";
+import { GoogleGenAI, MediaResolution } from "@google/genai";
 import { env } from "../env.js";
 import type {
   AiProvider,
@@ -15,6 +15,7 @@ import type {
 } from "./types.js";
 import { translatePrompt } from "./translatePrompt.js";
 import { withAltFields } from "./altLanguage.js";
+import { CAPTION_SCHEMA, DAY_SCHEMA, TRANSLATE_SCHEMA, TRIP_SCHEMA } from "./responseSchemas.js";
 import { dayPrompt, tripPrompt, parseDaySummary, parseTripSummary } from "./summarise.js";
 import { captionContextBlock } from "./captionContext.js";
 
@@ -69,21 +70,6 @@ async function withRetry<T>(label: string, call: () => Promise<T>): Promise<T> {
 // pick a model per task — a cheap one for bulk captioning, a stronger one for
 // a trip narrative.
 
-const TRANSLATE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    items: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: { key: { type: Type.STRING }, text: { type: Type.STRING } },
-        required: ["key", "text"],
-      },
-    },
-  },
-  required: ["items"],
-};
-
 /**
  * Existing text into another language — no images, so it costs a fraction of a
  * caption. Thinking is asked off; see `thinkingFor` on how far that is honoured.
@@ -112,26 +98,6 @@ async function translate(model: string, input: TranslateInput): Promise<Translat
     },
   };
 }
-
-const CAPTION_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    content_type: { type: Type.STRING, enum: ["scene", "document", "food", "landscape", "screenshot", "other"] },
-    caption: { type: Type.STRING, description: "One plain sentence describing the photo." },
-    tags: { type: Type.ARRAY, items: { type: Type.STRING }, description: "3-6 short lowercase tags." },
-    extracted_text: {
-      type: Type.STRING,
-      nullable: true,
-      description: "Full transcribed text if this is a sign, plaque, menu, or other document. Null otherwise.",
-    },
-    notable: {
-      type: Type.BOOLEAN,
-      description:
-        "True if this photo deserves its own entry rather than being folded into the day's summary — a document, or a genuinely distinctive shot. False for routine/near-duplicate snapshots.",
-    },
-  },
-  required: ["content_type", "caption", "tags", "extracted_text", "notable"],
-};
 
 /** Shared with the OpenAI-compatible providers; see `captionPrompt.ts` for why it lives in one file. */
 import { briefFor, CAPTION_PROMPT } from "./captionPrompt.js";
@@ -309,79 +275,6 @@ Describe this in your own words. Do not transcribe or quote any text in the imag
   };
 }
 
-const DAY_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    summary: {
-      type: Type.STRING,
-      description: "2-4 sentence diary-style prose summary of the whole day. No headings, no bullet points.",
-    },
-    segments: {
-      type: Type.ARRAY,
-      description: "One entry per stop given, in the same order, reusing the same ids.",
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          id: { type: Type.STRING },
-          title: {
-            type: Type.STRING,
-            description:
-              "The venue or place, 1-4 words. For a transit stop, say how it moved: 'Train to the next city'.",
-          },
-          summary: {
-            type: Type.STRING,
-            nullable: true,
-            description: "1-3 sentences on this stop. Null for a transit stop that needs no comment.",
-          },
-          highlights: {
-            type: Type.ARRAY,
-            description:
-              "The things worth stopping on here, best first: 1 full + up to 2 half + up to 30 normal. Empty for a transit stop.",
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                size: {
-                  type: Type.STRING,
-                  enum: ["full", "half", "normal"],
-                  description:
-                    "How much room it deserves here. 'full' spans the width — at most one per stop, and only for the thing that defines it. 'half' for a second-order highlight. 'normal' otherwise.",
-                },
-                title: { type: Type.STRING, description: "What it is — a work, a building, a dish." },
-                description: {
-                  type: Type.STRING,
-                  nullable: true,
-                  description:
-                    "1-2 sentences. Where a placard or menu was photographed, use what it says rather than repeating the caption.",
-                },
-                photo_ids: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: "The thing itself: 1-3 photos of it.",
-                },
-                document_translation: {
-                  type: Type.STRING,
-                  nullable: true,
-                  description:
-                    "What the bound placards say, rendered in English. Null if they are already English or there are none.",
-                },
-                document_photo_ids: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description:
-                    "Photos that only describe it — its placard, its menu, its sign. Folded into the highlight, never shown separately.",
-                },
-              },
-              required: ["size", "title", "description", "photo_ids", "document_photo_ids", "document_translation"],
-            },
-          },
-        },
-        required: ["id", "title", "summary", "highlights"],
-      },
-    },
-  },
-  required: ["summary", "segments"],
-};
-
 async function summarizeDay(model: string, thinkingLevel: ThinkingLevel | undefined, input: SummarizeDayInput): Promise<DaySummaryResult> {
   const response = await withRetry("day-summary", () => ai().models.generateContent({
     model,
@@ -405,27 +298,6 @@ async function summarizeDay(model: string, thinkingLevel: ThinkingLevel | undefi
 
   return parseDaySummary(input, JSON.parse(text));
 }
-
-const TRIP_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    name: {
-      type: Type.STRING,
-      description: "A short name for the trip, 2-5 words. Use the given name verbatim if one was given.",
-    },
-    narrative: {
-      type: Type.STRING,
-      description:
-        "3-6 paragraphs of diary-style prose covering the whole trip, separated by a blank line. No headings, no bullet points.",
-    },
-    places: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: "Cities or regions actually visited, in order. Exclude airports and places merely passed through.",
-    },
-  },
-  required: ["name", "narrative", "places"],
-};
 
 async function summarizeTrip(
   model: string,

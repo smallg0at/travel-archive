@@ -1,7 +1,7 @@
 import type { RemoteAccessStatus } from "@travel-archive/shared";
 import { env } from "./env.js";
 import { dataFile } from "./paths.js";
-import { readSavedEnv, saveConfig } from "./configStore.js";
+import { isExposedHost, LOOPBACK_HOST, readSavedEnv, saveConfig } from "./configStore.js";
 import { lanIpv4Addresses } from "./lanAddresses.js";
 import { servesThisApp } from "./staticApp.js";
 
@@ -17,9 +17,49 @@ import { servesThisApp } from "./staticApp.js";
  * typed (see `HOST_VALUES` in configStore.ts).
  */
 
-const LOOPBACK = ["127.0.0.1", "localhost", "::1"];
+export const isExposed = isExposedHost;
 
-export const isExposed = (host: string): boolean => !LOOPBACK.includes(host);
+/**
+ * The access settings as the server actually starts with them.
+ *
+ * A non-loopback bind without a shared password is refused by default: the
+ * server stays on loopback so the local app keeps working and nothing is
+ * silently opened to the network. `ARCHIVE_ALLOW_OPEN=1` is the explicit
+ * opt-out, and it is deliberately not a Settings key.
+ */
+export interface StartupAccess {
+  host: string;
+  password: string | null;
+}
+
+export interface ResolvedStartupAccess extends StartupAccess {
+  /** The host that was asked for before the password rule was applied. */
+  requestedHost: string;
+  /** True when a network bind was refused because no password was set. */
+  refusedOpen: boolean;
+}
+
+export function resolveStartupAccess(requested: {
+  host: string;
+  password: string | null;
+  allowOpen: boolean;
+}): ResolvedStartupAccess {
+  const password = requested.password || null;
+  if (isExposedHost(requested.host) && !password && !requested.allowOpen) {
+    return {
+      host: LOOPBACK_HOST,
+      requestedHost: requested.host,
+      password: null,
+      refusedOpen: true,
+    };
+  }
+  return {
+    host: requested.host,
+    requestedHost: requested.host,
+    password,
+    refusedOpen: false,
+  };
+}
 
 /**
  * The server's own answer, taken from `.env` **at startup**.
@@ -30,11 +70,20 @@ export const isExposed = (host: string): boolean => !LOOPBACK.includes(host);
  * `env.archiveHost` later would report the *saved* answer as the running one,
  * which is precisely the lie `restartNeeded` exists to prevent.
  */
-const RUNNING = { host: env.archiveHost, password: env.archivePassword ?? null };
+const STARTUP = resolveStartupAccess({
+  host: env.archiveHost,
+  password: env.archivePassword ?? null,
+  allowOpen: env.archiveAllowOpen,
+});
+const RUNNING = { host: STARTUP.host, password: STARTUP.password };
 
 export const runningHost = RUNNING.host;
 export const runningExposed = isExposed(RUNNING.host);
 export const runningPassword = RUNNING.password;
+/** True when ARCHIVE_HOST asked for the network but lacked a password. */
+export const runningRefusedOpen = STARTUP.refusedOpen;
+/** The requested bind, before a missing password sent the server to loopback. */
+export const runningRequestedHost = STARTUP.requestedHost;
 
 /**
  * The two ports a remote reader needs, taken at startup exactly as the
@@ -75,7 +124,7 @@ function reachableAddresses(host: string, exposed: boolean): string[] {
 export async function remoteAccessStatus(local = true): Promise<RemoteAccessStatus> {
   const saved = await readSavedEnv();
   // Absent means the default applies on the next start, not "cleared".
-  const savedHost = saved.ARCHIVE_HOST ?? "127.0.0.1";
+  const savedHost = saved.ARCHIVE_HOST ?? LOOPBACK_HOST;
   const savedPassword = saved.ARCHIVE_PASSWORD ?? null;
   // Asked now, not remembered at startup: the desktop window may have opened
   // (or closed) since, and the address shown has to name a page that answers.
@@ -114,8 +163,10 @@ export interface RemoteAccessPatch {
  */
 export async function setRemoteAccess(patch: RemoteAccessPatch): Promise<RemoteAccessStatus> {
   const out: Partial<Record<"ARCHIVE_HOST" | "ARCHIVE_PASSWORD", string | null>> = {};
-  if (typeof patch.exposed === "boolean") out.ARCHIVE_HOST = patch.exposed ? "0.0.0.0" : "127.0.0.1";
-  if (patch.password !== undefined) out.ARCHIVE_PASSWORD = patch.password;
+  if (typeof patch.exposed === "boolean") out.ARCHIVE_HOST = patch.exposed ? "0.0.0.0" : LOOPBACK_HOST;
+  if (patch.password !== undefined) out.ARCHIVE_PASSWORD = patch.password === "" ? null : patch.password;
+  // `saveConfig` refuses to leave a network bind on record without a
+  // password, including a bare password clear while the bind is exposed.
   await saveConfig(out);
   return remoteAccessStatus();
 }

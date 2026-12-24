@@ -1032,6 +1032,40 @@ export interface SearchIndexFile {
   trips: [string, string, string, string][];
 }
 
+export interface OrganizeContextOverflow {
+  date: string;
+  analyzed: number;
+  /** Conservative estimate from the day's prompt text; not a tokenizer count. */
+  estimatedTokens: number;
+}
+
+/**
+ * Local-model context preflight for a day-summary run.
+ *
+ * Only local providers get one: cloud plans never carry it and cloud runs
+ * never warn about it, because their context is large and not the failure this
+ * guards against. A warning never skips or rewrites a day.
+ */
+export interface OrganizeContextPreflight {
+  provider: string;
+  /** Token window the estimates are compared with. */
+  contextTokens: number;
+  /**
+   * True when the window is enforced/configured (the Unsloth loader's load
+   * setting, or an explicit `LOCAL_CONTEXT_TOKENS`); false when it is only the
+   * 8192 default assumed for an unverified local server.
+   */
+  contextKnown: boolean;
+  contextSource: "env" | "unsloth-loader" | "assumed";
+  /** How tokens were estimated, stated plainly so the number is never sold as exact. */
+  method: string;
+  /** Rewrite candidates examined. */
+  checked: number;
+  /** Candidates whose estimate exceeds `contextTokens`, in date order (capped). */
+  overflow: OrganizeContextOverflow[];
+  truncated: boolean;
+}
+
 export interface OrganizePlan {
   /** Days that would be summarized, i.e. what this run would cost. */
   rewrite: number;
@@ -1048,6 +1082,12 @@ export interface OrganizePlan {
   /** The dates that would be rewritten. Capped; `truncated` says if there are more. */
   days: { date: string; analyzed: number }[];
   truncated: boolean;
+  /**
+   * Present for local providers only; reports days whose estimated prompt
+   * exceeds the local context window. Absent for cloud providers and older
+   * servers, and never blocks a run.
+   */
+  contextPreflight?: OrganizeContextPreflight;
 }
 
 /** How the local replica stands against OneDrive. */

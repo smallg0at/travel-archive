@@ -1,7 +1,8 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import type { PhotoRecord } from "@travel-archive/shared";
 import { getAccessToken } from "./auth.js";
-import { loadIndexForReading, loadShardForReading } from "./archiveStore.js";
+import { loadAllShards, loadIndexForReading } from "./archiveStore.js";
 import { fetchItemHashes, recycleItem, type ItemHashes } from "./graph.js";
 import { dataFile } from "./paths.js";
 import { pooled } from "./jobs/analyze.js";
@@ -69,15 +70,19 @@ const csvField = (v: string | number | null) => `"${String(v ?? "").replace(/"/g
  * most groups (1,116 of 1,377) and kept the " 1" copy. Captions are not a
  * reason to prefer the representative: they are inherited by every member.
  */
-async function pairsOf(token: string): Promise<{ groups: number; pairs: Pair[] }> {
+export async function pairsOf(token: string): Promise<{ groups: number; pairs: Pair[] }> {
   // Read path: this only picks copies to check, and whether one goes is decided
   // later from the files' live OneDrive hashes. The mirror is the same bytes
   // saveIndex/saveShard wrote, so read it rather than pulling the index and
-  // every month's shard back out of OneDrive.
+  // every month's shard back out of OneDrive. loadAllShards keeps the Graph
+  // fallback for a missing month, but reads a bounded eight at a time instead
+  // of one sequential round trip per month.
   const index = await loadIndexForReading(token);
+  const shards = await loadAllShards(token, index);
   const groups = new Map<string, { month: string; photos: PhotoRecord[] }>();
   for (const summary of index.months) {
-    const shard = await loadShardForReading(token, summary.month);
+    const shard = shards.get(summary.month);
+    if (!shard) continue;
     for (const photo of Object.values(shard.photos)) {
       if (photo.duplicateKind !== "exact" || !photo.duplicateGroupId) continue;
       const key = `${summary.month}/${photo.duplicateGroupId}`;
@@ -217,7 +222,9 @@ async function main(): Promise<void> {
   return apply(report);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

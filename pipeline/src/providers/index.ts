@@ -1,6 +1,6 @@
 import { env } from "../env.js";
 import { geminiProvider } from "./gemini.js";
-import { createOpenAiCompatProvider, type OpenAiCompatConfig } from "./openaiCompatible.js";
+import { createOpenAiCompatProvider, type JsonMode, type OpenAiCompatConfig } from "./openaiCompatible.js";
 import { createUnslothLoader } from "./unslothLoader.js";
 import type { AiProvider } from "./types.js";
 
@@ -41,8 +41,11 @@ export interface ProviderPreset {
   requiresKey?: boolean;
   /** Where a key for this service is made; local services take none. */
   platformUrl?: string | null;
-  /** OpenAI-compatible only: send `response_format`, or leave it to the prompt. */
-  jsonMode?: "response_format" | "prompt";
+  /**
+   * OpenAI-compatible only: `response_format` (default, json_object), `prompt`
+   * (send no response_format), or `json_schema` (strict per-call JSON Schema).
+   */
+  jsonMode?: JsonMode;
   tokenParam?: "max_tokens" | "max_completion_tokens";
   /**
    * OpenAI-compatible only: what to ask a reasoning model for, sent as
@@ -158,7 +161,9 @@ const RAW_PRESETS: ProviderPreset[] = [
     // Ollama. `prompt` sends no `response_format`; the caption and summary
     // prompts already demand one JSON object and `looseJson` unwraps a fenced
     // reply, so this costs nothing and is the difference between working and
-    // every call failing.
+    // every call failing. LM Studio does accept `json_schema`, but that mode
+    // has not been measured on the local model here, so it stays opt-in via
+    // `LMSTUDIO_JSON_MODE=json_schema` rather than becoming the default.
     id: "lmstudio",
     label: "Local (LM Studio)",
     kind: "openai",
@@ -294,7 +299,7 @@ function openAiConfig(preset: ProviderPreset): OpenAiCompatConfig {
     baseUrl: process.env[`${prefix}_BASE_URL`] || preset.baseUrl || "",
     apiKey: keyFor(preset),
     model: process.env[`${prefix}_MODEL`] || preset.model,
-    jsonMode: preset.jsonMode,
+    jsonMode: resolveJsonMode(preset),
     tokenParam: preset.tokenParam,
     reasoningEffort: resolveReasoningEffort(preset),
     batchSize: preset.batchSize,
@@ -326,6 +331,23 @@ export function resolveReasoningEffort(
   const override = (env[`${preset.id.toUpperCase()}_REASONING_EFFORT`] ?? "").trim().toLowerCase();
   if (override === "auto") return undefined;
   return override || preset.reasoningEffort;
+}
+
+/**
+ * Which JSON mode an OpenAI-compatible preset uses.
+ *
+ * Resolution mirrors `resolveReasoningEffort`: `<PROVIDER>_JSON_MODE` wins,
+ * else the preset's own value, else the provider default (`response_format`).
+ * This is how a service whose preset still says `prompt` — or an unset cloud
+ * preset — can opt into `json_schema` without changing anyone else's default.
+ */
+export function resolveJsonMode(preset: ProviderPreset, env: NodeJS.ProcessEnv = process.env): JsonMode | undefined {
+  const override = (env[`${preset.id.toUpperCase()}_JSON_MODE`] ?? "").trim().toLowerCase();
+  if (!override) return preset.jsonMode;
+  if (override === "response_format" || override === "prompt" || override === "json_schema") return override;
+  throw new Error(
+    `${preset.id.toUpperCase()}_JSON_MODE must be "response_format", "prompt" or "json_schema" (got "${override}")`,
+  );
 }
 
 /**

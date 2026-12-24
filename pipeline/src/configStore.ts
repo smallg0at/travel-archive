@@ -195,6 +195,16 @@ function serialize(key: string, value: string): string {
 }
 
 /**
+ * The loopback hosts, and whether a host reaches past them.
+ *
+ * Shared with `remoteAccess.ts` so the startup refusal and the Settings write
+ * guard agree on what "beyond this machine" means.
+ */
+export const LOOPBACK_HOST = "127.0.0.1";
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "::1"] as const;
+export const isExposedHost = (host: string): boolean => !(LOOPBACK_HOSTS as readonly string[]).includes(host);
+
+/**
  * The hosts this accepts for `ARCHIVE_HOST`.
  *
  * Not free form: `server.listen` binds whatever it is given, and a value it
@@ -255,6 +265,33 @@ export async function saveConfig(patch: ConfigPatch): Promise<ConfigStatus> {
       if (!/^\d+$/.test(value) || !Number.isInteger(n) || n < 1 || n > 16) {
         throw new Error("Parallel requests must be a whole number from 1 to 16");
       }
+    }
+  }
+
+  /**
+   * Network reading needs a password, wherever the write came from.
+   *
+   * `POST /settings/remote` is the form's own path, but `POST /config` accepts
+   * every writable key too — enforcing this only in the remote route would
+   * leave the other one able to save an open bind and rely on the next start
+   * to refuse it. Only patches that touch either remote key are checked, so a
+   * legacy invalid `.env` does not block saving an unrelated setting.
+   */
+  const touchesHost = entries.some(([key]) => key === "ARCHIVE_HOST");
+  const touchesPassword = entries.some(([key]) => key === "ARCHIVE_PASSWORD");
+  if (touchesHost || touchesPassword) {
+    const saved = await readSavedEnv();
+    const nextHost = touchesHost ? (patch.ARCHIVE_HOST ?? LOOPBACK_HOST) : (saved.ARCHIVE_HOST ?? LOOPBACK_HOST);
+    const nextPassword = touchesPassword
+      ? (patch.ARCHIVE_PASSWORD || null)
+      : (saved.ARCHIVE_PASSWORD || null);
+    if (isExposedHost(nextHost) && !nextPassword) {
+      const clearingPassword = touchesPassword && Boolean(saved.ARCHIVE_PASSWORD);
+      throw new Error(
+        clearingPassword
+          ? "Turn off network reading before clearing the shared password."
+          : "Set and save a shared password before allowing network reading.",
+      );
     }
   }
 

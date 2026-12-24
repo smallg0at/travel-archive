@@ -175,8 +175,10 @@ copy is the one the server reads, not a disposable cache.
 
 **Reading over the home network is gated; writing is local-only.** Set
 `ARCHIVE_HOST=0.0.0.0` and `ARCHIVE_PASSWORD` to expose the archive to the
-family (`pipeline/src/access.ts`). Read is the whole product and is gated by a
-signed cookie; **write is a rule about kind, not about accounts** — anything
+family (`pipeline/src/access.ts`). A non-loopback bind without a password is
+refused at startup and falls back to loopback unless `ARCHIVE_ALLOW_OPEN=1`
+opts out; Settings/API also refuse to save network reading without a password.
+Read is the whole product and is gated by a signed cookie; **write is a rule about kind, not about accounts** — anything
 that is not a GET is refused to everyone but loopback, because there are no
 users, roles or session store and a photo archive does not need them. Video is
 deliberately **404 to remote readers**: `/video/:id` is the one route that hands

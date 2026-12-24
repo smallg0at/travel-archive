@@ -165,8 +165,20 @@ const setting = (name: string): string | undefined => process.env[name] || ENV_F
  * Where both servers listen. `0.0.0.0` is what lets the family read the archive
  * over the home network; loopback stays the default, and the password that gates
  * remote reading is the pipeline's business (pipeline/src/access.ts).
+ *
+ * The page server enforces the same rule as the job server
+ * (pipeline/src/remoteAccess.ts): a non-loopback bind without a password stays
+ * on loopback unless `ARCHIVE_ALLOW_OPEN=1` explicitly opts out. The requested
+ * host is still passed to the child so it makes (and logs) its own decision.
  */
-const ARCHIVE_HOST = setting("ARCHIVE_HOST") ?? "127.0.0.1";
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "::1"];
+const REQUESTED_ARCHIVE_HOST = setting("ARCHIVE_HOST") ?? "127.0.0.1";
+const ARCHIVE_ALLOW_OPEN = setting("ARCHIVE_ALLOW_OPEN") === "1";
+const ARCHIVE_EXPOSURE_REFUSED =
+  !LOOPBACK_HOSTS.includes(REQUESTED_ARCHIVE_HOST) &&
+  !setting("ARCHIVE_PASSWORD") &&
+  !ARCHIVE_ALLOW_OPEN;
+const ARCHIVE_HOST = ARCHIVE_EXPOSURE_REFUSED ? "127.0.0.1" : REQUESTED_ARCHIVE_HOST;
 
 const APP_URL = `http://localhost:${APP_PORT}`;
 const LOGIN_ORIGIN = "https://login.microsoftonline.com";
@@ -544,7 +556,7 @@ ipcMain.handle("start-pipeline", async (): Promise<{ ok: boolean; error?: string
       cwd: ARCHIVE_HOME ?? PIPELINE_DIR,
       entry: PIPELINE_ENTRY,
       archiveHome: ARCHIVE_HOME,
-      archiveHost: ARCHIVE_HOST,
+      archiveHost: REQUESTED_ARCHIVE_HOST,
       port: PIPELINE_PORT,
       onOutput: log,
     });
@@ -662,6 +674,12 @@ async function startup(): Promise<void> {
       ? `Serving ${APP_DIST} on ${APP_URL}`
       : `Reusing the Photo Archive already serving ${APP_URL}`,
   );
+  if (ARCHIVE_EXPOSURE_REFUSED) {
+    log(
+      `Refused ARCHIVE_HOST=${REQUESTED_ARCHIVE_HOST} without ARCHIVE_PASSWORD; page stays on loopback only. ` +
+        `Set a shared password in Settings, or set ARCHIVE_ALLOW_OPEN=1 for an open network bind.`,
+    );
+  }
 
   // The window opens at once, on a "Starting…" page, and the app loads into
   // it once the job server answers.
@@ -697,7 +715,7 @@ async function startup(): Promise<void> {
         cwd: ARCHIVE_HOME ?? PIPELINE_DIR,
         entry: PIPELINE_ENTRY,
         archiveHome: ARCHIVE_HOME,
-        archiveHost: ARCHIVE_HOST,
+        archiveHost: REQUESTED_ARCHIVE_HOST,
         port: PIPELINE_PORT,
         onOutput: log,
       });

@@ -370,10 +370,18 @@ export async function runAnalyze(
   );
 
   const plan: { month: string; targets: PhotoRecord[]; shard: PhotoShard }[] = [];
+  let budget = opts.limit;
   for (const summary of months) {
+    // Stop before loading another shard once the plan already has all the
+    // photos `limit` will pay for. A whole-library run with `--limit 2` used to
+    // load (and freshness-check) every month before applying the limit.
+    if (budget <= 0) break;
     const shard = await loadShardForWriting(token, summary.month);
     const targets = selectTargets(shard, opts);
-    if (targets.length) plan.push({ month: summary.month, targets, shard });
+    if (targets.length) {
+      plan.push({ month: summary.month, targets, shard });
+      budget -= targets.length;
+    }
   }
 
   const total = Math.min(

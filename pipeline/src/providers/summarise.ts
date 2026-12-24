@@ -82,6 +82,35 @@ function stopBlocks(input: SummarizeDayInput): string {
     .join("\n\n");
 }
 
+/**
+ * Conservative characters-per-token divisor for day-summary prompts.
+ *
+ * This is **not** a tokenizer count. It is a transparent preflight heuristic:
+ * roughly one token per three characters of the request text. Checked against
+ * the stored archive's 362 summarized days it put ~25% above an 8192-token
+ * window, close to the measured 26% (93/357 days) from the local-model
+ * bake-off in docs/history.md, while staying a little on the safe side for
+ * English prose, Chinese captions and JSON punctuation alike.
+ */
+export const DAY_PROMPT_CHARS_PER_TOKEN = 3;
+
+/**
+ * The exact text an OpenAI-compatible day-summary request carries, including
+ * the JSON shape instruction. Gemini sends the prompt alone plus a schema, so
+ * this is a conservative upper estimate for both providers.
+ */
+export function daySummaryRequestText(input: SummarizeDayInput): string {
+  return `${dayPrompt(input)}\n\nReply with ONE JSON object:\n${dayJsonShape(input.alsoIn)}`;
+}
+
+/**
+ * Estimated input tokens for one day-summary call, from the actual prompt
+ * text that would be sent. Output tokens are not included.
+ */
+export function estimateDaySummaryPromptTokens(input: SummarizeDayInput): number {
+  return Math.ceil(daySummaryRequestText(input).length / DAY_PROMPT_CHARS_PER_TOKEN);
+}
+
 /** The day-summary prompt, up to but not including the output instruction. */
 export function dayPrompt(input: SummarizeDayInput): string {
   return `Lay out one day of travel as a page: the day, the places in it, and what stood out at each.

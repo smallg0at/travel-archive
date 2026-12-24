@@ -111,6 +111,18 @@ function required(name: string, fallback?: string): string {
   return value;
 }
 
+/** Default context window assumed for local providers by the organize preflight. */
+export const DEFAULT_LOCAL_CONTEXT_TOKENS = 8192;
+
+/** `LOCAL_CONTEXT_TOKENS` when it is a sensible positive integer, otherwise null. */
+function localContextTokensOverride(): number | null {
+  const raw = fromEnv("LOCAL_CONTEXT_TOKENS");
+  if (raw === undefined || raw.trim() === "") return null;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 256) return null;
+  return Math.floor(parsed);
+}
+
 function readEnv() {
   return {
     azureClientId: required("AZURE_CLIENT_ID"),
@@ -137,18 +149,26 @@ function readEnv() {
      * `0.0.0.0` is the whole of "let the family read this from their own
      * computers": the app is self-contained, so a phone or laptop on the same
      * network gets the same archive with no server of its own. What it also
-     * needs is `ARCHIVE_PASSWORD` — see access.ts — or the startup line will
-     * say, loudly, that the archive is open to anything on the network.
+     * needs is `ARCHIVE_PASSWORD` — see access.ts — because a non-loopback
+     * bind without a password is refused at startup and stays on loopback
+     * (remoteAccess.ts). `ARCHIVE_ALLOW_OPEN=1` is the explicit opt-out.
      *
-     * Both are editable from Settings now (remoteAccess.ts), and both are
-     * decided here at startup: a saved value waits for a restart. The phone
-     * reads through this server as well as through OneDrive — see
-     * `ServerUnavailableError` in the app — so reachable-or-not is a choice,
-     * not an assumption.
+     * Both host and password are editable from Settings now (remoteAccess.ts),
+     * and both are decided here at startup: a saved value waits for a restart.
+     * `ARCHIVE_ALLOW_OPEN` is deliberately not a Settings key — only an
+     * environment variable or a hand-edited `.env` can opt out of the
+     * password requirement. The phone reads through this server as well as
+     * through OneDrive — see `ServerUnavailableError` in the app — so
+     * reachable-or-not is a choice, not an assumption.
      */
     archiveHost: fromEnv("ARCHIVE_HOST") ?? "127.0.0.1",
     /** The shared password a remote reader types once. Unset means no gate. */
     archivePassword: fromEnv("ARCHIVE_PASSWORD"),
+    /**
+     * Explicit opt-out of the startup password requirement: `1` allows a
+     * non-loopback bind with no password. Never writable from Settings/API.
+     */
+    archiveAllowOpen: fromEnv("ARCHIVE_ALLOW_OPEN") === "1",
 
     /** Opt-in one-line request log in serve.log; query strings are omitted. */
     logRequests: fromEnv("LOG_REQUESTS") === "1",
@@ -162,6 +182,17 @@ function readEnv() {
      * what makes a higher cloud value safe to try.
      */
     analyzeConcurrency: analyzeConcurrencySetting(),
+
+    /**
+     * Local-model context window used only by the organize preflight warning.
+     *
+     * 8192 is what the Unsloth loader loads with and what LM Studio JIT-loaded
+     * on this machine (docs/history.md, 2026-10-07). Other local endpoints may
+     * be configured differently, so the preflight marks this default as
+     * uncertain unless the provider is Unsloth or `LOCAL_CONTEXT_TOKENS` sets
+     * it explicitly. Never a hard limit: overflowing days still run.
+     */
+    localContextTokensOverride: localContextTokensOverride(),
 
     // Which providers/*.ts implementation of AiProvider to use. Any id from
     // providers/index.ts's PRESETS; a new OpenAI-compatible service is a table

@@ -10,7 +10,7 @@ import { setProtectedProvider } from "./thumbStore.js";
 import { env } from "./env.js";
 import { makeAccess } from "./access.js";
 import { warmAutostartCache } from "./autostart.js";
-import { runningExposed, runningHost, runningPassword } from "./remoteAccess.js";
+import { runningExposed, runningHost, runningPassword, runningRefusedOpen, runningRequestedHost } from "./remoteAccess.js";
 import { appDistIndex, serveApp } from "./staticApp.js";
 import { initProxyDispatcher } from "./proxy.js";
 import { importLegacyPassphrase } from "./screenKeyStore.js";
@@ -261,8 +261,9 @@ async function startAppServer(): Promise<void> {
  * **Loopback by default.** `ARCHIVE_HOST=0.0.0.0` puts the archive on the
  * network so the family can read it; `ARCHIVE_PASSWORD` is the shared password
  * that then gates reading, and writes stay this machine's alone either way.
- * Exposing without a password is allowed and said out loud at startup, because
- * a silent open server is the failure worth preventing.
+ * A network bind without a password is refused at startup (remoteAccess.ts)
+ * and the server stays on loopback unless `ARCHIVE_ALLOW_OPEN=1` explicitly
+ * opts out, because a silent open server is the failure worth preventing.
  *
  * All three come from `remoteAccess.ts`, which reads them once at startup —
  * that is what `makeAccess` and `listen` do, and what makes a saved-but-not-
@@ -343,6 +344,12 @@ const routes: Route[] = [
 server.listen(env.servePort, HOST, () => {
   const where = exposed ? `http://${HOST}:${env.servePort}` : `http://127.0.0.1:${env.servePort} (loopback only)`;
   console.log(`pipeline serve — ${where}`);
+  if (runningRefusedOpen) {
+    console.log(
+      `  !! refused ARCHIVE_HOST=${runningRequestedHost} without ARCHIVE_PASSWORD; staying on 127.0.0.1 (loopback only). ` +
+        `Set a shared password in Settings and restart, or set ARCHIVE_ALLOW_OPEN=1 for an open network bind.`,
+    );
+  }
   if (exposed) {
     console.log(
       access.gated

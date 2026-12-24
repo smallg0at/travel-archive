@@ -129,10 +129,10 @@ export function makeAccess(cfg: AccessConfig): Access {
     canWrite: (req) => isLocal(req),
 
     canRead: (req) => {
-      // Bound loopback, or no password set: nothing to gate. The second case is
-      // the owner's explicit choice — `ARCHIVE_HOST=0.0.0.0` with no
-      // `ARCHIVE_PASSWORD` means "open on my network", and the startup line says
-      // so in those words.
+      // Bound loopback, or no password set: nothing to gate. The second case
+      // only survives to here through `ARCHIVE_ALLOW_OPEN=1` (the startup rule
+      // in remoteAccess.ts refuses an open bind otherwise), and the startup
+      // line says so in those words.
       if (!cfg.exposed || !cfg.password) return true;
       if (isLocal(req)) return true;
       return sessionValid(parseCookies(req.headers.cookie)[COOKIE_NAME]);

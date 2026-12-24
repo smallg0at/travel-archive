@@ -15,6 +15,20 @@ import { translatePrompt } from "./translatePrompt.js";
 import { isModelNotLoadedBody, isSystemicProviderError, ProviderHttpError } from "./errors.js";
 import type { ModelLoader } from "./unslothLoader.js";
 import { DAY_JSON_SHAPE, TRIP_JSON_SHAPE, dayJsonShape, tripJsonShape, dayPrompt, parseDaySummary, parseTripSummary, tripPrompt } from "./summarise.js";
+import { withAltFields } from "./altLanguage.js";
+import {
+  CAPTION_BATCH_SCHEMA,
+  CAPTION_SCHEMA,
+  DAY_PLAIN_SCHEMA,
+  DAY_SCHEMA,
+  TRANSLATE_SCHEMA,
+  TRIP_SCHEMA,
+  openAiResponseSchema,
+  type OpenAiResponseSchema,
+} from "./responseSchemas.js";
+
+/** How an OpenAI-compatible request asks for JSON. */
+export type JsonMode = "response_format" | "prompt" | "json_schema";
 
 /**
  * Any OpenAI-compatible Chat Completions endpoint — see `createOpenAiCompatProvider`
@@ -103,6 +117,24 @@ interface ChatMessage {
  */
 import { briefFor, CAPTION_JSON, CAPTION_PROMPT } from "./captionPrompt.js";
 
+/**
+ * Per-call schemas for `jsonMode: "json_schema"`. Derived from the same
+ * definitions Gemini enforces, so the two providers ask for the same fields.
+ */
+const CAPTION_RESPONSE_SCHEMA = openAiResponseSchema("caption", CAPTION_SCHEMA);
+const CAPTION_BATCH_RESPONSE_SCHEMA = openAiResponseSchema("caption_batch", CAPTION_BATCH_SCHEMA);
+const DAY_RESPONSE_SCHEMA = openAiResponseSchema("day_summary", DAY_SCHEMA);
+const DAY_PLAIN_RESPONSE_SCHEMA = openAiResponseSchema("day_summary_plain", DAY_PLAIN_SCHEMA);
+const TRIP_RESPONSE_SCHEMA = openAiResponseSchema("trip_summary", TRIP_SCHEMA);
+const TRANSLATE_RESPONSE_SCHEMA = openAiResponseSchema("translation", TRANSLATE_SCHEMA);
+
+const dayResponseSchema = (lang: string | null | undefined): OpenAiResponseSchema =>
+  lang ? openAiResponseSchema("day_summary", withAltFields(DAY_SCHEMA, lang)) : DAY_RESPONSE_SCHEMA;
+const dayPlainResponseSchema = (lang: string | null | undefined): OpenAiResponseSchema =>
+  lang ? openAiResponseSchema("day_summary_plain", withAltFields(DAY_PLAIN_SCHEMA, lang)) : DAY_PLAIN_RESPONSE_SCHEMA;
+const tripResponseSchema = (lang: string | null | undefined): OpenAiResponseSchema =>
+  lang ? openAiResponseSchema("trip_summary", withAltFields(TRIP_SCHEMA, lang)) : TRIP_RESPONSE_SCHEMA;
+
 function dataUrl(input: CaptionPhotoInput): string {
   return `data:${input.mediaType};base64,${input.imageBase64}`;
 }
@@ -138,8 +170,14 @@ export interface OpenAiCompatConfig {
   model: string;
   /** `max_tokens` (DeepSeek, most) or `max_completion_tokens` (newer OpenAI). */
   tokenParam?: "max_tokens" | "max_completion_tokens";
-  /** JSON mode: send OpenAI's `response_format`, or rely on the prompt alone. */
-  jsonMode?: "response_format" | "prompt";
+  /**
+   * JSON mode:
+   *  - `response_format` (default) — `response_format: {type:"json_object"}`;
+   *  - `prompt` — send no `response_format`, rely on the prompt plus looseJson;
+   *  - `json_schema` — send the call's own strict JSON Schema in
+   *    `response_format: {type:"json_schema", json_schema:{name,strict,schema}}`.
+   */
+  jsonMode?: JsonMode;
   /**
    * What to ask a reasoning model for. Sent as `reasoning_effort`; unset sends
    * nothing at all, so a service that never heard of the field is not surprised
@@ -166,7 +204,7 @@ const MAX_MODEL_RELOADS = 2;
 async function chat(
   cfg: OpenAiCompatConfig,
   messages: ChatMessage[],
-  opts: { maxTokens: number; signal?: AbortSignal },
+  opts: { maxTokens: number; schema: OpenAiResponseSchema; signal?: AbortSignal },
 ): Promise<{ text: string; usage: CallUsage }> {
   if (!cfg.apiKey) {
     throw new Error(`${cfg.label}: no API key — add one in Settings, or set the matching *_API_KEY in pipeline/.env`);
@@ -190,8 +228,13 @@ async function chat(
       if (cfg.reasoningEffort) payload.reasoning_effort = cfg.reasoningEffort;
       // The prompts already say "one JSON object"; OpenAI keeps the rule that
       // json_object mode also needs the word JSON in the prompt, which they do.
-      // Some endpoints reject the field outright, hence the switch.
-      if ((cfg.jsonMode ?? "response_format") === "response_format") payload.response_format = { type: "json_object" };
+      // Some endpoints reject the field outright, hence the switch. The
+      // json_schema mode carries the per-call strict JSON Schema in the shape
+      // OpenAI-compatible endpoints expect; a vendor that only speaks
+      // json_object stays on the default and never sees it.
+      const jsonMode = cfg.jsonMode ?? "response_format";
+      if (jsonMode === "response_format") payload.response_format = { type: "json_object" };
+      else if (jsonMode === "json_schema") payload.response_format = { type: "json_schema", json_schema: opts.schema };
       res = await fetch(url, {
         method: "POST",
         headers: {
@@ -352,7 +395,7 @@ async function captionPhoto(cfg: OpenAiCompatConfig, input: CaptionPhotoInput, s
         ],
       },
     ],
-    { maxTokens: MAX_OUTPUT.captionOne, signal },
+    { maxTokens: MAX_OUTPUT.captionOne, schema: CAPTION_RESPONSE_SCHEMA, signal },
   );
   return { ...toCaption(looseJson(text)), usage };
 }
@@ -420,7 +463,11 @@ async function captionPhotos(
   let text: string;
   let batchUsage: CallUsage | undefined;
   try {
-    const reply = await chat(cfg, [{ role: "user", content }], { maxTokens: MAX_OUTPUT.captionBatch, signal });
+    const reply = await chat(cfg, [{ role: "user", content }], {
+      maxTokens: MAX_OUTPUT.captionBatch,
+      schema: CAPTION_BATCH_RESPONSE_SCHEMA,
+      signal,
+    });
     text = reply.text;
     batchUsage = reply.usage;
   } catch (err) {
@@ -457,7 +504,7 @@ async function translate(cfg: OpenAiCompatConfig, input: TranslateInput): Promis
         content: `${translatePrompt(input)}\n\nReply with ONE JSON object: {"items":[{"key":"...","text":"..."}]}`,
       },
     ],
-    { maxTokens: MAX_OUTPUT.translate },
+    { maxTokens: MAX_OUTPUT.translate, schema: TRANSLATE_RESPONSE_SCHEMA },
   );
   const parsed = looseJson(text) as { items?: { key: string; text: string }[] };
   return { items: parsed.items ?? [], usage };
@@ -476,7 +523,7 @@ async function summarizeDay(cfg: OpenAiCompatConfig, input: SummarizeDayInput): 
   const { text } = await chat(
     cfg,
     [{ role: "user", content: `${dayPrompt(input)}\n\nReply with ONE JSON object:\n${dayJsonShape(input.alsoIn)}` }],
-    { maxTokens: MAX_OUTPUT.day },
+    { maxTokens: MAX_OUTPUT.day, schema: dayResponseSchema(input.alsoIn) },
   );
   try {
     return parseDaySummary(input, looseJson(text));
@@ -493,7 +540,7 @@ async function summarizeDay(cfg: OpenAiCompatConfig, input: SummarizeDayInput): 
             `"segments":[{"id":"the stop id, exactly as given","title":"venue or place, 1-4 words","summary":"1-3 sentences or null","highlights":[]}]}`,
         },
       ],
-      { maxTokens: MAX_OUTPUT.day },
+      { maxTokens: MAX_OUTPUT.day, schema: dayPlainResponseSchema(input.alsoIn) },
     );
     return parseDaySummary(input, looseJson(plain.text));
   }
@@ -503,7 +550,7 @@ async function summarizeTrip(cfg: OpenAiCompatConfig, input: SummarizeTripInput)
   const { text, usage } = await chat(
     cfg,
     [{ role: "user", content: `${tripPrompt(input)}\n\nReply with ONE JSON object:\n${tripJsonShape(input.alsoIn)}` }],
-    { maxTokens: MAX_OUTPUT.trip },
+    { maxTokens: MAX_OUTPUT.trip, schema: tripResponseSchema(input.alsoIn) },
   );
   return { ...parseTripSummary(input, looseJson(text)), usage };
 }

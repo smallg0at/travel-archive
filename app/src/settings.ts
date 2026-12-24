@@ -2177,8 +2177,11 @@ function remoteSection(): HTMLElement {
   const problem = el<HTMLParagraphElement>(`<p class="set-note tone-warn" hidden></p>`);
   body.append(card(exposedLabel, keyField), keyActions, restartActions, progress, problem);
 
+  let current: RemoteAccessStatus | null = null;
+
   const apply = (status: RemoteAccessStatus | null) => {
     if (!status) return;
+    current = status;
     showReach(status);
     setRowValue(hostRow, status.host);
     setRowValue(passRow, status.hasPassword ? ui.settings.remotePasswordSet : ui.settings.remotePasswordUnset);
@@ -2189,11 +2192,14 @@ function remoteSection(): HTMLElement {
     // line between them.
     exposedLabel.hidden = false;
     exposed.checked = status.savedExposed;
-    openWarn.hidden = !(
-      (status.exposed && !status.hasPassword) ||
-      (status.savedExposed && !status.savedHasPassword)
-    );
-    savedWarn.hidden = !status.restartNeeded;
+    const runningOpen = status.exposed && !status.hasPassword;
+    const savedOpen = status.savedExposed && !status.savedHasPassword;
+    openWarn.hidden = !(runningOpen || savedOpen);
+    openWarn.textContent = runningOpen ? ui.settings.remoteOpen : ui.settings.remoteRefused;
+    // A saved open-without-password state is refused at start and needs a
+    // password before a restart can apply it, so "restart to apply" would be
+    // the wrong instruction there.
+    savedWarn.hidden = !status.restartNeeded || (savedOpen && !status.exposed);
     if (status.restartNeeded) {
       // Name what differs instead of "saved": a divergence can be inherited
       // from an earlier session (or the harness pinning the environment), and
@@ -2214,6 +2220,19 @@ function remoteSection(): HTMLElement {
 
   const save = async (patch: { exposed?: boolean; password?: string | null }) => {
     problem.hidden = true;
+    // Fail closed in the form too, with the same words in the reader's
+    // language: the server enforces the rule as well and answers 400.
+    if (patch.exposed === true && !patch.password && current && !current.savedHasPassword) {
+      exposed.checked = current.savedExposed;
+      problem.textContent = ui.settings.remotePasswordRequired;
+      problem.hidden = false;
+      return;
+    }
+    if (patch.password === null && current?.savedExposed && patch.exposed !== false) {
+      problem.textContent = ui.settings.remotePasswordClearBlocked;
+      problem.hidden = false;
+      return;
+    }
     try {
       apply(await setRemoteAccess(patch));
       keyInput.value = "";

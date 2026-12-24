@@ -126,6 +126,16 @@ interface StateFile {
 /** Attempts at the request-file upload before the submit gives up. */
 const UPLOAD_ATTEMPTS = 3;
 
+/**
+ * How often an in-flight upload refreshes its message. @google/genai reports
+ * no byte progress, so this is only a heartbeat: file size, attempt and
+ * elapsed time, never a guessed percentage.
+ */
+const UPLOAD_HEARTBEAT_MS = 10_000;
+
+/** Wait before retrying a failed upload, multiplied by the attempt that failed. */
+const UPLOAD_RETRY_DELAY_MS = 15_000;
+
 /** Attempts at downloading a finished batch's results before the collect gives up. */
 const DOWNLOAD_ATTEMPTS = 3;
 
@@ -301,6 +311,131 @@ function closeStream(stream: WriteStream): Promise<void> {
   return new Promise((resolve, reject) => stream.end((err?: Error | null) => (err ? reject(err) : resolve())));
 }
 
+function formatUploadSize(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  if (bytes >= 1e3) return `${Math.round(bytes / 1e3)} KB`;
+  return `${bytes} B`;
+}
+
+function formatUploadElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}h ${pad(m)}m ${pad(s)}s` : m > 0 ? `${m}m ${pad(s)}s` : `${s}s`;
+}
+
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error("Cancelled");
+}
+
+/**
+ * Resolves/rejects with `work`, unless the job is cancelled first. Used for
+ * SDK calls that ignore `AbortSignal`: the caller stops waiting at once, and
+ * the still-attached handlers keep a late rejection from going unhandled.
+ */
+function unlessCancelled<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) {
+    work.catch(() => undefined);
+    return Promise.reject(new Error("Cancelled"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error("Cancelled"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+/** A retry pause that ends as soon as the job is cancelled. */
+function waitUnlessCancelled(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error("Cancelled"));
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Cancelled"));
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export interface UploadHeartbeatOptions {
+  sizeBytes: number;
+  requests: number;
+  displayName: string;
+  onProgress: ProgressFn;
+  signal?: AbortSignal;
+  /** Tests shorten these; the job uses the constants above. */
+  attempts?: number;
+  heartbeatMs?: number;
+  retryDelayMs?: number;
+}
+
+/**
+ * Uploads one batch request file while keeping the reader informed.
+ *
+ * @google/genai's `files.upload` takes a path and resolves with the finished
+ * file: no byte-progress callback, and in the Node build 2.30.0 its
+ * `config.abortSignal` never reaches the uploader. So there is no truthful
+ * percentage to show and no way to abort the transfer through the API. This
+ * keeps the SDK upload, refreshes the message with file size, attempt and
+ * elapsed time on a timer, and races cancellation so a cancel still answers
+ * at once; the caller removes an upload that finishes after it was abandoned.
+ */
+export async function uploadWithHeartbeat<T>(
+  upload: () => Promise<T>,
+  opts: UploadHeartbeatOptions,
+): Promise<T> {
+  const attempts = opts.attempts ?? UPLOAD_ATTEMPTS;
+  const heartbeatMs = opts.heartbeatMs ?? UPLOAD_HEARTBEAT_MS;
+  const retryDelayMs = opts.retryDelayMs ?? UPLOAD_RETRY_DELAY_MS;
+  const say = (message: string) =>
+    opts.onProgress({ phase: "uploading", done: 0, total: 0, message });
+  const describe = (attempt: number, elapsedMs: number) =>
+    `Uploading ${opts.requests} request(s) — ${opts.displayName} — ${formatUploadSize(opts.sizeBytes)}, attempt ${attempt} of ${attempts}` +
+    (elapsedMs > 0 ? `, ${formatUploadElapsed(elapsedMs)} elapsed` : "");
+
+  for (let attempt = 1; ; attempt++) {
+    throwIfCancelled(opts.signal);
+    const startedAt = Date.now();
+    say(describe(attempt, 0));
+    const timer = setInterval(() => say(describe(attempt, Date.now() - startedAt)), heartbeatMs);
+    let outcome: { ok: true; value: T } | { ok: false; error: unknown };
+    try {
+      outcome = { ok: true, value: await unlessCancelled(upload(), opts.signal) };
+    } catch (error) {
+      outcome = { ok: false, error };
+    } finally {
+      clearInterval(timer);
+    }
+    if (outcome.ok) return outcome.value;
+    if (opts.signal?.aborted) throw new Error("Cancelled");
+    const err = outcome.error;
+    if (attempt >= attempts || !isNetworkError(err)) throw err;
+    const delayMs = attempt * retryDelayMs;
+    say(
+      `Upload failed (${(err as Error).message}) — trying again in ${formatUploadElapsed(delayMs)}, attempt ${attempt + 1} of ${attempts}.`,
+    );
+    await waitUnlessCancelled(delayMs, opts.signal);
+  }
+}
+
 /**
  * Submits uncaptioned photos as batches of 4,000. On an account whose queue
  * holds one batch at a time it submits one, records the rest as `autoSubmit`,
@@ -393,22 +528,41 @@ async function submitBatches(
     file = null;
     await closeStream(stream);
     const displayName = `analyze ${new Date().toISOString().slice(0, 16)} #${state.batches.length + 1}`;
-    onProgress({ phase: "uploading", message: `Uploading ${refs.length} request(s) — ${displayName}` });
     const ai = geminiClient();
+    const { size } = await stat(path);
     // ~330MB over whatever connection is to hand. A reset half way through is
     // not a reason to throw away a file that took 10 minutes to prepare.
     let uploaded!: Awaited<ReturnType<typeof ai.files.upload>>;
-    for (let attempt = 1; ; attempt++) {
-      try {
-        uploaded = await ai.files.upload({ file: path, config: { mimeType: "jsonl", displayName } });
-        break;
-      } catch (err) {
-        if (signal?.aborted || attempt >= UPLOAD_ATTEMPTS || !isNetworkError(err)) throw err;
-        onProgress({
-          message: `Upload failed (${(err as Error).message}) — trying again, attempt ${attempt + 1} of ${UPLOAD_ATTEMPTS}.`,
-        });
-        await new Promise((resolve) => setTimeout(resolve, attempt * 15_000));
-      }
+    try {
+      uploaded = await uploadWithHeartbeat(
+        () => {
+          const request = ai.files.upload({ file: path, config: { mimeType: "jsonl", displayName } });
+          return request.then(
+            async (result) => {
+              if (signal?.aborted) {
+                await ai.files.delete({ name: result.name! }).catch(() => undefined);
+                await rm(path, { force: true }).catch(() => undefined);
+              }
+              return result;
+            },
+            async (err) => {
+              if (signal?.aborted) await rm(path, { force: true }).catch(() => undefined);
+              throw err;
+            },
+          );
+        },
+        { sizeBytes: size, requests: refs.length, displayName, onProgress, signal },
+      );
+    } catch (err) {
+      if (signal?.aborted) await rm(path, { force: true }).catch(() => undefined);
+      throw err;
+    }
+    // The SDK upload has no abort hook; this check keeps a cancel from
+    // creating (and paying for) a batch once the upload has finished.
+    if (signal?.aborted) {
+      await ai.files.delete({ name: uploaded.name! }).catch(() => undefined);
+      await rm(path, { force: true }).catch(() => undefined);
+      throw new Error("Cancelled");
     }
     const anyOpen = state.batches.some(isOpen);
     let job: Awaited<ReturnType<typeof ai.batches.create>>;

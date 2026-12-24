@@ -8,11 +8,19 @@ import { findTripFor, loadTripDefinitions } from "../tripDefs.js";
 import { bucketDays } from "./sections.js";
 import { buildSearchIndex } from "./searchIndex.js";
 import { buildHomeIndex } from "./homeIndex.js";
-import { detectStops } from "../stops.js";
 import { mayBeAnalyzed } from "../screenshots.js";
 import { withheldFromSummaries } from "../sensitive.js";
 import type { ProgressFn } from "./analyze.js";
 import { NATIVE_LANGUAGE, saveNativeText } from "./translate.js";
+import { env } from "../env.js";
+import {
+  buildContextPreflight,
+  buildDaySummaryInput,
+  contextPreflightMessages,
+  localContextInfo,
+  overflowDayMessage,
+  type PromptCandidate,
+} from "./contextPreflight.js";
 
 /**
  * Groups analyzed photos into days, breaks each day into the stops it was
@@ -352,17 +360,22 @@ export async function planOrganize(opts: OrganizeOptions): Promise<OrganizePlan>
     days: [],
     truncated: false,
   };
+  // Only local providers get a context check; cloud plans stay exactly as they were.
+  const contextInfo = localContextInfo(env.aiProvider);
+  const contextCandidates: PromptCandidate[] = [];
 
   for (const date of [...byDay.keys()].sort()) {
     const dayPhotos = byDay.get(date)!;
     const analyzed = dayPhotos.filter((p) => p.analyzedAt && mayBeAnalyzed(p) && !withheldFromSummaries(p));
+    const place = dominantPlace(dayPhotos);
+    const note = existingDaysByDate.get(date)?.note ?? null;
     const outcome = decideDay({
       date,
       prior: existingDaysByDate.get(date),
       analyzedCount: analyzed.length,
       inTrip: findTripFor(date, tripDefs) !== null,
-      place: dominantPlace(dayPhotos),
-      note: existingDaysByDate.get(date)?.note ?? null,
+      place,
+      note,
       summarizedIds: analyzed.map((p) => p.id),
       opts,
     });
@@ -371,6 +384,13 @@ export async function planOrganize(opts: OrganizeOptions): Promise<OrganizePlan>
       plan.rewrite++;
       if (plan.days.length < PLAN_DAY_CAP) plan.days.push({ date, analyzed: analyzed.length });
       else plan.truncated = true;
+      if (contextInfo) {
+        contextCandidates.push({
+          date,
+          analyzed: analyzed.length,
+          input: buildDaySummaryInput({ date, place, note, dayPhotos, analyzed, alsoIn: NATIVE_LANGUAGE }),
+        });
+      }
     } else if (outcome === "reuse") plan.reuse++;
     else if (outcome === "skip-no-analyzed") plan.skippedNoAnalyzed++;
     else if (outcome === "skip-out-of-scope") plan.skippedOutOfScope++;
@@ -378,6 +398,7 @@ export async function planOrganize(opts: OrganizeOptions): Promise<OrganizePlan>
     else plan.skippedUndated++;
   }
 
+  if (contextInfo) plan.contextPreflight = buildContextPreflight(contextInfo, contextCandidates);
   return plan;
 }
 
@@ -451,6 +472,42 @@ export async function runOrganize(
 
   onProgress({ phase: "summarizing", done: 0, total: dates.length, message: "Summarizing changed days..." });
 
+  // Local-model context preflight: before the first model call, estimate each
+  // day this run would send and say loudly which ones are likely too large.
+  // Warning only — days are still sent and nothing is truncated here. Cloud
+  // providers skip this entirely so paid cloud runs are unaffected.
+  const contextInfo = localContextInfo(env.aiProvider);
+  let contextPreflight: ReturnType<typeof buildContextPreflight> | undefined;
+  if (contextInfo) {
+    const candidates: PromptCandidate[] = [];
+    for (const date of dates) {
+      const dayPhotos = (byDay.get(date) ?? []).map((id) => photos[id]);
+      const analyzed = dayPhotos.filter((p) => p.analyzedAt && mayBeAnalyzed(p) && !withheldFromSummaries(p));
+      const place = dominantPlace(dayPhotos);
+      const prior = existingDaysByDate.get(date);
+      const note = prior?.note ?? null;
+      const outcome = decideDay({
+        date,
+        prior,
+        analyzedCount: analyzed.length,
+        inTrip: findTripFor(date, tripDefs) !== null,
+        place,
+        note,
+        summarizedIds: analyzed.map((p) => p.id),
+        opts,
+      });
+      if (outcome !== "rewrite") continue;
+      candidates.push({
+        date,
+        analyzed: analyzed.length,
+        input: buildDaySummaryInput({ date, place, note, dayPhotos, analyzed, alsoIn: NATIVE_LANGUAGE }),
+      });
+    }
+    contextPreflight = buildContextPreflight(contextInfo, candidates);
+    for (const message of contextPreflightMessages(contextPreflight)) onProgress({ message });
+  }
+  const overflowByDate = new Map((contextPreflight?.overflow ?? []).map((day) => [day.date, day] as const));
+
   for (const [i, date] of dates.entries()) {
     if (signal?.aborted) break;
     const photoIds = byDay.get(date)!;
@@ -504,35 +561,23 @@ export async function runOrganize(
       result.small++;
     } else if (outcome === "rewrite") {
       onProgress({ phase: "summarizing", done: i, total: dates.length, message: `Summarizing ${date}...` });
+      const overflowing = overflowByDate.get(date);
+      if (overflowing && contextPreflight) onProgress({ message: overflowDayMessage(contextPreflight, overflowing) });
 
       // Stops are measured, not inferred: GPS and timestamps decide where the
       // day was spent before a single token is spent naming it.
-      const stops = detectStops(analyzed).map((stop, index) => ({
-        id: `s${index + 1}`,
-        kind: stop.kind,
-        startTime: stop.startTime,
-        endTime: stop.endTime,
-        photos: stop.photos.map((p) => ({
-          id: p.id,
-          caption: p.caption ?? "",
-          tags: p.tags,
-          contentType: p.contentType ?? "other",
-        })),
-      }));
-
+      const summaryInput = buildDaySummaryInput({
+        date,
+        place,
+        note,
+        dayPhotos,
+        analyzed,
+        alsoIn: NATIVE_LANGUAGE,
+      });
+      const stops = summaryInput.stops;
       let summarized;
       try {
-        summarized = await provider.summarizeDay({
-          date,
-          place,
-          note,
-          alsoIn: NATIVE_LANGUAGE,
-          // Both flags describe how much the model may lean on metadata; see
-          // SummarizeDayInput. A day is time-uncertain if any of its photos is.
-          timeUncertain: dayPhotos.some((p) => p.timeSuspect),
-          placeFromMetadataOnly: place !== null && !analyzed.some((p) => p.contentType === "document"),
-          stops,
-        });
+        summarized = await provider.summarizeDay(summaryInput);
         consecutiveFailures = 0;
       } catch (err) {
         // One day the model would not write does not end the run, and does not

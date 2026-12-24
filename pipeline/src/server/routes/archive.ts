@@ -43,7 +43,13 @@ import {
 import { mirrorOrFetch, archiveStatus } from "../mirror.js";
 import { redactShardForGuest } from "../shardView.js";
 import { CONTENT_LANGUAGES } from "@travel-archive/shared";
+import { ArchiveSchemaError, parseArchiveJson, validateArchiveIndex, validatePhotoShard } from "../../archiveSchema.js";
 import type { RouteContext } from "./context.js";
+
+function invalidArchive(base: string, error: unknown): string {
+  const detail = error instanceof ArchiveSchemaError || error instanceof Error ? error.message : String(error);
+  return `${base}: ${detail}`;
+}
 
 function noStore(res: ServerResponse): void {
   res.setHeader("Cache-Control", "no-store");
@@ -158,9 +164,9 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
         if (mirror.failed) res.setHeader("X-OneDrive-Archive-State", "unavailable");
         if (!mirror.text) return json(res, 404, { error: "No archive index" });
         try {
-          return json(res, 200, JSON.parse(mirror.text) as ArchiveIndexFile);
-        } catch {
-          return json(res, 500, { error: "OneDrive archive index is invalid" });
+          return json(res, 200, validateArchiveIndex(parseArchiveJson(mirror.text, "data/index.json"), "data/index.json"));
+        } catch (error) {
+          return json(res, 500, { error: invalidArchive("OneDrive archive index is invalid", error) });
         }
       }
       const sourceIds = await localSourceIds(selection);
@@ -175,7 +181,7 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
       let cloud: ArchiveIndexFile | null = null;
       if (mirror.text) {
         try {
-          cloud = JSON.parse(mirror.text) as ArchiveIndexFile;
+          cloud = validateArchiveIndex(parseArchiveJson(mirror.text, "data/index.json"), "data/index.json");
         } catch {
           mirror.failed = true;
         }
@@ -248,9 +254,10 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
         if (mirror.failed) res.setHeader("X-OneDrive-Archive-State", "unavailable");
         if (!mirror.text) return json(res, 404, { error: `No shard for ${month}` });
         try {
-          return json(res, 200, JSON.parse(mirror.text) as PhotoShard);
-        } catch {
-          return json(res, 500, { error: "OneDrive archive shard is invalid" });
+          const file = `data/photos/${month}.json`;
+          return json(res, 200, validatePhotoShard(parseArchiveJson(mirror.text, file), file, month));
+        } catch (error) {
+          return json(res, 500, { error: invalidArchive("OneDrive archive shard is invalid", error) });
         }
       }
       const sourceIds = await localSourceIds(selection);
@@ -277,7 +284,8 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
       let cloud: PhotoShard | null = null;
       if (mirror.text) {
         try {
-          cloud = JSON.parse(mirror.text) as PhotoShard;
+          const file = `data/photos/${month}.json`;
+          cloud = validatePhotoShard(parseArchiveJson(mirror.text, file), file, month);
         } catch {
           mirror.failed = true;
         }
