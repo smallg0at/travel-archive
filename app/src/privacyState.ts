@@ -6,7 +6,13 @@
  * just turns those facts into the one state a card can paint, so the rules
  * stay testable without a DOM.
  */
-import type { ConfigStatus, ProviderOption } from "@travel-archive/shared";
+import type {
+  ConfigStatus,
+  MaskedTerm,
+  ProviderOption,
+  RedactionPresetId,
+  RedactionRuleKind,
+} from "@travel-archive/shared";
 import type { ObservedApp, ScreensStatus } from "./backend";
 import type { ScreenCaptionsState } from "./screenCaptions";
 import type { ScreenCryptoError } from "./screenCrypto";
@@ -197,4 +203,77 @@ export function validateTermInput(
   if (value.length < TERM_MIN_CHARS) return { ok: false, value, problem: "short" };
   if (value.length > TERM_MAX_CHARS) return { ok: false, value, problem: "long" };
   return { ok: true, value };
+}
+
+export const REGEX_MAX_CHARS = 256;
+export type RegexProblem = "empty" | "long" | "invalid";
+
+/**
+ * Trim and validate a redaction regular expression before sending it.
+ *
+ * The server compiles with the case-insensitive flag too, so a pattern that
+ * passes here is one the server can compile; raw patterns never come back.
+ */
+export function validateRegexInput(
+  raw: string,
+): { ok: true; value: string } | { ok: false; value: string; problem: RegexProblem } {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (!value) return { ok: false, value, problem: "empty" };
+  if (value.length > REGEX_MAX_CHARS) return { ok: false, value, problem: "long" };
+  try {
+    new RegExp(value, "i");
+  } catch {
+    return { ok: false, value, problem: "invalid" };
+  }
+  return { ok: true, value };
+}
+
+/** The five built-in preset ids, in the server's display order. */
+export const REDACTION_PRESET_IDS = [
+  "passport",
+  "bank_card",
+  "national_id",
+  "iban",
+  "booking_reference",
+] as const satisfies readonly RedactionPresetId[];
+
+export interface RedactionRowLabels {
+  prefix(kind: RedactionRuleKind): string;
+  presetName(id: RedactionPresetId): string;
+}
+
+export interface RedactionRowParts {
+  kind: RedactionRuleKind;
+  prefix: string;
+  text: string;
+  /** Character count shown beside literal/regex rows; presets omit it. */
+  length: number | null;
+}
+
+/** What one masked rule row shows: type prefix, masked/localized text, and count. */
+export function redactionRowParts(
+  term: Pick<MaskedTerm, "kind" | "hint" | "length" | "preset">,
+  labels: RedactionRowLabels,
+): RedactionRowParts {
+  if (term.kind === "preset") {
+    return {
+      kind: "preset",
+      prefix: labels.prefix("preset"),
+      text: term.preset ? labels.presetName(term.preset) : term.hint,
+      length: null,
+    };
+  }
+  return {
+    kind: term.kind === "regex" ? "regex" : "literal",
+    prefix: labels.prefix(term.kind === "regex" ? "regex" : "literal"),
+    text: term.hint,
+    length: term.length,
+  };
+}
+
+/** Presets currently turned off, in the server's display order. */
+export function inactivePresets(
+  presets: readonly { id: RedactionPresetId; active: boolean }[] | null | undefined,
+): RedactionPresetId[] {
+  return (presets ?? []).filter((preset) => !preset.active).map((preset) => preset.id);
 }

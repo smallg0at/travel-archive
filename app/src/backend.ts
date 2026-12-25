@@ -8,10 +8,21 @@ import type {
   FirewallAttempt,
   FirewallStatus,
   JobRecord,
+  MaskedTerm,
+  ObservedApp,
   OrganizePlan,
-  Pin,
   PhotoRecord,
+  Pin,
+  PrivacyPolicy,
+  PrivacyRemoteStatus,
+  PrivacyStatus,
+  RedactionPreset,
+  RedactionPresetId,
+  RedactionRuleKind,
+  RedactionTermsStatus,
   RemoteAccessStatus,
+  RenderSettingsStatus,
+  ScreenshotAppsStatus,
   SyncStatus,
 } from "@travel-archive/shared";
 
@@ -1375,72 +1386,24 @@ export function watchJob(id: string, onUpdate: (job: JobRecord) => void): () => 
 
 /**
  * Privacy settings are local-only server state and never travel to OneDrive.
- * These shapes mirror the routes in `pipeline/src/server/routes/privacy.ts`
- * (proposal §7.2); local declarations keep the app buildable while the shared
- * package catches up, and are structural so the shared types can replace them.
+ * The response shapes live in the shared types package, which mirrors the
+ * routes in `pipeline/src/server/routes/privacy.ts`.
  */
-export interface PrivacyPolicy {
-  showWithheldScreenshots: boolean;
-  stripDerivedText: boolean;
-}
+export type {
+  MaskedTerm,
+  ObservedApp,
+  PrivacyPolicy,
+  PrivacyRemoteStatus,
+  PrivacyStatus,
+  RedactionPreset,
+  RedactionPresetId,
+  RedactionRuleKind,
+  RedactionTermsStatus,
+  RenderSettingsStatus,
+  ScreenshotAppsStatus,
+};
 
-export interface PrivacyRemoteStatus {
-  policy: PrivacyPolicy;
-  defaults: PrivacyPolicy;
-  revision: number;
-  exposed: boolean;
-  gated: boolean;
-  file: string;
-  warning: string | null;
-}
-
-export interface MaskedTerm {
-  id: string;
-  hint: string;
-  length: number;
-}
-
-export interface RedactionTermsStatus {
-  file: string;
-  status: "ok" | "missing" | "malformed";
-  warning: string | null;
-  count: number;
-  terms: MaskedTerm[];
-}
-
-export interface PrivacyStatus {
-  remote: PrivacyRemoteStatus;
-  terms: RedactionTermsStatus;
-}
-
-export interface ObservedApp {
-  package: string;
-  count: number;
-  allowed: boolean;
-  baseline: "shipped" | "not-shipped";
-  overlay: "included" | "excluded" | "none";
-  blockedBy?: string;
-}
-
-export interface ScreenshotAppsStatus {
-  baselineCount: number;
-  overlayFile: string;
-  overlay: "none" | "ok" | "malformed";
-  warning: string | null;
-  apps: ObservedApp[];
-  unlabelledCount: number;
-  totalScreenshots: number;
-}
-
-export interface RenderSettingsStatus {
-  file: string;
-  configuredPath: string | null;
-  source: "path" | "env-file" | "environment";
-  shadowed: boolean;
-  render: RenderCapability;
-}
-
-/** `GET /settings/privacy` — remote policy and masked redaction terms. Null when unreachable or 403. */
+/** `GET /settings/privacy` — remote policy and masked redaction rules. Null when unreachable or 403. */
 export async function privacyStatus(): Promise<PrivacyStatus | null> {
   try {
     const res = await apiFetch("/settings/privacy", { cache: "no-store" });
@@ -1475,19 +1438,31 @@ export function resetScreenshotApps(): Promise<ScreenshotAppsStatus> {
   return post<ScreenshotAppsStatus>("/settings/privacy/apps/reset", {});
 }
 
-/** `POST /settings/privacy/terms` with `{ add }`; the response never carries the raw term. */
-export function addRedactionTerm(term: string): Promise<RedactionTermsStatus> {
-  return post<RedactionTermsStatus>("/settings/privacy/terms", { add: term });
+/** `POST /settings/privacy/terms` with `{ add, kind }`; responses never carry the raw rule. */
+export function addRedactionTerm(
+  term: string,
+  kind: "literal" | "regex" = "literal",
+): Promise<RedactionTermsStatus> {
+  return post<RedactionTermsStatus>("/settings/privacy/terms", { add: term, kind });
 }
 
-/** `POST /settings/privacy/terms` with `{ remove }`; removal is by opaque id. */
+/** `POST /settings/privacy/terms` with `{ remove }`; removal is by opaque id or `preset:<id>`. */
 export function removeRedactionTerm(id: string): Promise<RedactionTermsStatus> {
   return post<RedactionTermsStatus>("/settings/privacy/terms", { remove: id });
 }
 
-/** `PUT /settings/privacy/terms/replace` — explicit repair for a malformed terms file. */
-export function replaceRedactionTerms(terms: string[]): Promise<RedactionTermsStatus> {
-  return put<RedactionTermsStatus>("/settings/privacy/terms/replace", { terms });
+/** `POST /settings/privacy/terms` with `{ preset, enabled }` to re-enable or disable a built-in preset. */
+export function setRedactionPreset(preset: string, enabled: boolean): Promise<RedactionTermsStatus> {
+  return post<RedactionTermsStatus>("/settings/privacy/terms", { preset, enabled });
+}
+
+/** `PUT /settings/privacy/terms/replace` — explicit repair for a malformed rules file. */
+export function replaceRedactionTerms(
+  terms: string[],
+  patterns: string[] = [],
+  disabledPresets: string[] = [],
+): Promise<RedactionTermsStatus> {
+  return put<RedactionTermsStatus>("/settings/privacy/terms/replace", { terms, patterns, disabledPresets });
 }
 
 /** `GET /settings/render` — local render capability and the saved FFmpeg path. */

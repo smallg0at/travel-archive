@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/contentLang", () => ({
+  contentLanguage: () => "en",
+  onContentLanguageApplied: () => () => {},
+}));
 import type { ScreensStatus } from "../src/backend";
 import { ScreenCryptoError } from "../src/screenCrypto";
 import type { ScreenCaptionsState } from "../src/screenCaptions";
@@ -6,11 +11,17 @@ import {
   appStateKind,
   deriveReadingPresentation,
   deriveScreensWriteState,
+  inactivePresets,
   keyOutcomeForCode,
   localServiceSelected,
   nextOutdatedKey,
+  REDACTION_PRESET_IDS,
+  redactionRowParts,
+  validateRegexInput,
   validateTermInput,
 } from "../src/privacyState";
+import { en } from "../src/i18n/en";
+import { zhHans } from "../src/i18n/zh-Hans";
 
 const mismatch = new ScreenCryptoError("passphrase-mismatch", "wrong", { wants: "AAAA", derives: "BBBB" });
 const damaged = new ScreenCryptoError("descriptions-damaged", "damaged");
@@ -175,5 +186,111 @@ describe("allowlist row state and redaction terms", () => {
       value: "a".repeat(121),
       problem: "long",
     });
+  });
+
+  it("validates regex syntax, emptiness and length before sending", () => {
+    expect(validateRegexInput("  ^ID\\d{18}$  ")).toEqual({ ok: true, value: "^ID\\d{18}$" });
+    expect(validateRegexInput("   ")).toEqual({ ok: false, value: "", problem: "empty" });
+    expect(validateRegexInput("[unclosed")).toEqual({
+      ok: false,
+      value: "[unclosed",
+      problem: "invalid",
+    });
+    const max = "a".repeat(256);
+    expect(validateRegexInput(max)).toEqual({ ok: true, value: max });
+    expect(validateRegexInput("a".repeat(257))).toEqual({
+      ok: false,
+      value: "a".repeat(257),
+      problem: "long",
+    });
+  });
+});
+
+describe("redaction rule rows and presets", () => {
+  const labels = {
+    prefix: (kind: "literal" | "regex" | "preset") =>
+      kind === "literal" ? "Text" : kind === "regex" ? "Regex" : "Preset",
+    presetName: (id: string) =>
+      ({
+        passport: "Passport number",
+        bank_card: "Bank card number",
+        national_id: "National ID number",
+        iban: "IBAN",
+        booking_reference: "Booking reference",
+      })[id] ?? id,
+  };
+
+  it("maps literal, regex and preset rows to their type prefix, masked text and count", () => {
+    expect(
+      redactionRowParts({ kind: "literal", hint: "Yu••••••u", length: 10 }, labels),
+    ).toEqual({ kind: "literal", prefix: "Text", text: "Yu••••••u", length: 10 });
+    expect(
+      redactionRowParts({ kind: "regex", hint: "••••••••••••", length: 42 }, labels),
+    ).toEqual({ kind: "regex", prefix: "Regex", text: "••••••••••••", length: 42 });
+    expect(
+      redactionRowParts(
+        { kind: "preset", hint: "Passport number", length: 0, preset: "passport" },
+        labels,
+      ),
+    ).toEqual({ kind: "preset", prefix: "Preset", text: "Passport number", length: null });
+    expect(
+      redactionRowParts({ kind: "preset", hint: "Unknown preset", length: 0 }, labels),
+    ).toEqual({ kind: "preset", prefix: "Preset", text: "Unknown preset", length: null });
+  });
+
+  it("lists only inactive presets in server order", () => {
+    expect(
+      inactivePresets([
+        { id: "passport", active: true },
+        { id: "bank_card", active: false },
+        { id: "national_id", active: false },
+        { id: "iban", active: true },
+        { id: "booking_reference", active: true },
+      ]),
+    ).toEqual(["bank_card", "national_id"]);
+    expect(inactivePresets([])).toEqual([]);
+    expect(inactivePresets(null)).toEqual([]);
+  });
+
+  it("keeps the preset id list and localized labels in step in both languages", () => {
+    expect([...REDACTION_PRESET_IDS]).toEqual([
+      "passport",
+      "bank_card",
+      "national_id",
+      "iban",
+      "booking_reference",
+    ]);
+    expect(Object.keys(en.privacy.terms.presets).sort()).toEqual([...REDACTION_PRESET_IDS].sort());
+    expect(Object.keys(zhHans.privacy.terms.presets).sort()).toEqual(
+      [...REDACTION_PRESET_IDS].sort(),
+    );
+    expect(en.privacy.terms.presets.passport).toBe("Passport number");
+    expect(zhHans.privacy.terms.presets.passport).toBe("护照号");
+    expect(zhHans.privacy.terms.presets.booking_reference).toBe("预订编号");
+  });
+
+  it("keeps new privacy copy free of em dashes and replacement characters", () => {
+    const copy = [
+      en.privacy.terms,
+      en.privacy.screens,
+      en.privacy.describing,
+      zhHans.privacy.terms,
+      zhHans.privacy.screens,
+      zhHans.privacy.describing,
+    ];
+    const walk = (value: unknown): string[] => {
+      if (typeof value === "string") return [value];
+      if (typeof value === "function") return [];
+      if (value && typeof value === "object") {
+        return Object.values(value).flatMap(walk);
+      }
+      return [];
+    };
+    for (const strings of copy.map(walk)) {
+      for (const text of strings) {
+        expect(text).not.toContain("\u2014");
+        expect(text).not.toContain("\uFFFD");
+      }
+    }
   });
 });

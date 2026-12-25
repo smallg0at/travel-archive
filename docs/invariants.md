@@ -776,18 +776,28 @@ the owner's timeline, not an oversight.
 ### Privacy settings are local-only, and their rules are enforced by the server
 
 - **Every privacy and local-rendering route is loopback-only**, reads included.
-  `privacyRoutes` and `renderRoutes` are separate so the five Privacy sections
+  `privacyRoutes` and `renderRoutes` are separate so the four Privacy sections
   never contain Local rendering; remote and read-only Settings pages omit both.
-- **The screenshot allowlist is baseline plus a user overlay.** The shipped
-  `screenshot-apps.json` is read-only. `ARCHIVE_HOME/data/screenshot-apps.json`
-  stores only exact-package include/exclude deltas. `mayBeAnalyzed` is the single
-  live gate and consults the effective overlay, not only the scan-written
-  `photo.screenshot.analyzable` snapshot. Turning an app off affects the next
-  pass without a scan; turning it back on updates the effective list live. A
-  malformed overlay falls back to baseline until an explicit Reset.
-- **Redaction terms never travel raw.** APIs return masked hints, lengths and
-  opaque HMAC ids; matching reads the local file. A malformed terms file is
-  reported and left untouched until an explicit Replace.
+  Reading and writing screenshot descriptions are one section and one card:
+  one shared `ScreensServerHub`, one passphrase state, and the writing form's
+  single Set/Change button also handles recovery from an outdated saved key.
+  A wrong typed passphrase stays a form error; damaged ciphertext keeps its
+  own error. Read-only phones cannot change the archive passphrase.
+- **Redaction rules are literal text, regular expressions, or built-in
+  presets.** `redactionPresets.ts` owns the five named presets (`passport`,
+  `bank_card`, `national_id`, `iban`, `booking_reference`). They are active by
+  default, and a disabled preset is listed in `disabledPresets` in
+  `redaction-terms.json`; personal rules and disabled presets are saved in the
+  same local file, which is never synced to OneDrive. Literal matching uses
+  `toLowerCase()` includes; regex rules compile with `gi` and are validated
+  before saving (non-empty, at most 256 characters, no invalid syntax). A
+  malformed terms file, including one with an invalid stored pattern, is
+  reported and left untouched until an explicit Replace; matching reads the
+  file fresh. The file stays on this computer, and APIs never return raw
+  literal or regex text: they return masked hints, lengths and stable ids.
+  Presets use the public `preset:<id>` id so a plain read with no personal
+  rules creates no key file; literal and regex ids are opaque HMACs over the
+  normalized value with a local key.
 - **Shared-reader rules fail closed.** Missing `data/privacy.json` keeps the old
   defaults (withheld screenshots visible, derived text stripped). Malformed or
   unknown-version policy hides withheld screenshots and strips derived text

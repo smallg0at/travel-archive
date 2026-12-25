@@ -355,6 +355,8 @@ export const en = {
             : `${num(n)} descriptions readable here`,
       readNote:
         "Descriptions are encrypted before upload. A device needs the passphrase to open them.",
+      sharedNote:
+        "Descriptions are encrypted before upload. The same passphrase is shared by the device reading them and this computer describing new ones.",
       unlock: "Unlock",
       forgetOnDevice: "Forget on this device",
       forgetConfirm:
@@ -376,7 +378,7 @@ export const en = {
         deviceOnly: "Stored on this device only",
         cannotStore: "Cannot store a passphrase",
       },
-      passphraseRow: "Passphrase for new descriptions",
+      passphraseRow: "New descriptions passphrase",
       passphraseValue: {
         loading: "Loading",
         unavailable: "Unavailable",
@@ -431,26 +433,52 @@ export const en = {
       replaced: "Saved. The shipped list is in use.",
     },
     terms: {
-      title: "Redaction terms",
+      title: "Redaction rules",
       intro:
-        "Literal words that should keep a photo out of day summaries: your name, another name you travel under, or any other identifying phrase. Matching ignores capitals. Entries need at least 3 characters. Stored only on this computer and never returned in full.",
-      addLabel: "Add a term",
-      addButton: "Add term",
+        "Literal words match as substrings; regular expressions match in extracted text and ignore letter case. Rules are stored only on this computer and the API never returns their raw contents.",
+      regexNote:
+        "Regular expressions are checked for valid syntax before saving. After saving, only a masked preview is shown; the full expression is never returned.",
+      addLabel: "Add a rule",
+      addButton: "Add",
+      kindLabel: "Rule type",
+      kindLiteral: "Text",
+      kindRegex: "Regex",
+      literalPlaceholder: "Enter a word or phrase",
+      regexPlaceholder: "Enter a regular expression",
+      prefixLiteral: "Text",
+      prefixRegex: "Regex",
+      prefixPreset: "Preset",
       remove: "Remove",
       characters: (n: number) => (n === 1 ? "1 character" : `${num(n)} characters`),
       applyNote:
         "Changes apply when redaction next runs. Existing transcripts are not re-checked automatically.",
-      saved: "Saved. Run redaction to apply the new term to existing transcripts.",
+      saved: "Saved. Run redaction to apply the new rule to existing transcripts.",
       removed: "Removed. Run redaction again to update existing transcripts.",
+      presetDisabled: "Saved. The built-in preset is turned off.",
+      presetEnabled:
+        "Saved. The built-in preset is turned on. Run redaction to apply it to existing transcripts.",
       short: "Use at least 3 characters.",
       long: "Use at most 120 characters.",
+      regexEmpty: "Enter a regular expression.",
+      regexLong: "Use at most 256 characters.",
+      regexInvalid: "That regular expression is not valid. Check the syntax and try again.",
       duplicate: "That term is already listed.",
+      regexDuplicate: "That regular expression is already listed.",
+      presets: {
+        passport: "Passport number",
+        bank_card: "Bank card number",
+        national_id: "National ID number",
+        iban: "IBAN",
+        booking_reference: "Booking reference",
+      },
+      inactivePresets: "Turned-off presets",
+      enablePreset: (name: string) => `Enable ${name}`,
       malformed:
-        "redaction-terms.json could not be read. No terms are active from that file. Fix it by hand, or replace it with a new list.",
+        "redaction-terms.json could not be read. No rules are active from that file. Fix it by hand, or replace it with a new list.",
       replace: "Replace file",
       replaceConfirm:
-        "Replace the unreadable file with a new empty list? Existing contents will be discarded.",
-      replaced: "Saved. You can add terms now.",
+        "Replace the unreadable file with a fresh rule list? The built-in presets will be enabled and existing contents will be discarded.",
+      replaced: "Saved. Built-in presets are enabled and you can add rules now.",
     },
     shared: {
       title: "Shared readers",

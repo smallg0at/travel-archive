@@ -1,5 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { loadTermsForMatching, loadTermsForMatchingSync } from "./redactionTerms.js";
+import {
+  loadRedactionRules,
+  loadRedactionRulesSync,
+  type RedactionRules,
+} from "./redactionTerms.js";
+import { PRESET_DATE_SHAPED, REDACTION_PRESETS } from "./redactionPresets.js";
 import type { PhotoRecord, SensitiveFlag, SensitiveKind } from "@travel-archive/shared";
 
 /**
@@ -46,67 +51,7 @@ interface Pattern {
  * shape, and no context test saves you because they sit in prose that talks
  * about services and contacts.
  */
-const DATE_SHAPED = /^\s*\d{1,4}[.\-/]\s*\d{1,4}([.\-/]\s*\d{1,4})?(\s+\d{1,2}[:.]\d{2})?\s*$/;
-
-/**
- * Card numbers pass a Luhn check before counting. Without it every 16-digit
- * run — flight numbers stacked in a table, a long reference code — reads as a
- * payment card. With it, false positives drop to roughly 1 in 10.
- */
-function luhnValid(digits: string): boolean {
-  const d = digits.replace(/\D/g, "");
-  if (d.length < 13 || d.length > 19) return false;
-  let sum = 0;
-  let double = false;
-  for (let i = d.length - 1; i >= 0; i--) {
-    let n = d.charCodeAt(i) - 48;
-    if (double) {
-      n *= 2;
-      if (n > 9) n -= 9;
-    }
-    sum += n;
-    double = !double;
-  }
-  return sum % 10 === 0;
-}
-
-/** Chinese resident ID: 17 digits plus a checksum digit or X, weighted mod 11. */
-function chineseIdValid(id: string): boolean {
-  const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
-  const check = "10X98765432";
-  if (!/^\d{17}[\dX]$/i.test(id)) return false;
-  let sum = 0;
-  for (let i = 0; i < 17; i++) sum += (id.charCodeAt(i) - 48) * weights[i];
-  return check[sum % 11] === id[17].toUpperCase();
-}
-
-/**
- * Identity documents and payment instruments. A hit here withholds the photo,
- * because these identify *the archive's owner* and essentially never appear on
- * public signage — nobody prints a passport number on a museum plaque.
- *
- * Every context keyword is word-bounded. Without that, `tel` matched inside
- * "Darstellung" on a Vermeer label and corroborated three groups of OCR noise
- * as a phone number.
- */
-const WITHHOLDING: Pattern[] = [
-  // Self-identifying formats — no corroboration needed.
-  { kind: "iban", re: /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g },
-  { kind: "card_number", re: /\b(?:\d[ -]?){13,19}\b/g, accept: luhnValid },
-  { kind: "national_id", re: /\b\d{17}[\dX]\b/gi, accept: chineseIdValid },
-
-  // Shapes that are only meaningful next to a word saying what they are.
-  {
-    kind: "passport_or_id",
-    re: /\b[A-Z]{1,2}\d{6,9}\b/g,
-    context: /\b(passport|identity card|id no|id number|document no|nationality)\b|护照/i,
-  },
-  {
-    kind: "booking_reference",
-    re: /\b[A-Z0-9]{6}\b/g,
-    context: /\b(booking|reference|confirmation|pnr|reservation)\b|订单|订票|预订/i,
-  },
-];
+const DATE_SHAPED = PRESET_DATE_SHAPED;
 
 /**
  * Contact details — reported, but NOT withheld.
@@ -135,10 +80,11 @@ const NOTICE_ONLY: Pattern[] = [
 ];
 
 export async function loadRedactionTerms(): Promise<string[]> {
-  return loadTermsForMatching();
+  return (await loadRedactionRules()).terms;
 }
 
-export { loadTermsForMatchingSync as loadRedactionTermsSync };
+export { loadRedactionRules };
+export { loadRedactionRulesSync as loadRedactionTermsSync };
 
 function hasContextNear(text: string, index: number, length: number, context: RegExp): boolean {
   const window = text.slice(Math.max(0, index - CONTEXT_WINDOW), index + length + CONTEXT_WINDOW);
@@ -176,23 +122,46 @@ function scan(text: string, patterns: Pattern[], onHit: (kind: SensitiveKind, va
   }
 }
 
-export function detectSensitive(text: string | null, terms: string[]): Detection | null {
+export function detectSensitive(text: string | null, input: string[] | RedactionRules): Detection | null {
   if (!text) return null;
 
+  const rules: RedactionRules = Array.isArray(input)
+    ? { terms: input, patterns: [], disabledPresets: [] }
+    : input;
   const kinds = new Set<SensitiveKind>();
   const samples: string[] = [];
   const notices: string[] = [];
 
-  scan(text, WITHHOLDING, (kind, value) => {
-    kinds.add(kind);
-    if (samples.length < 6) samples.push(`${kind}: ${redactSample(value)}`);
-  });
+  const disabled = new Set(rules.disabledPresets);
+  for (const preset of REDACTION_PRESETS) {
+    if (disabled.has(preset.id)) continue;
+    scan(text, [preset.pattern], (kind, value) => {
+      kinds.add(kind);
+      if (samples.length < 6) samples.push(`${kind}: ${redactSample(value)}`);
+    });
+  }
+
+  for (const pattern of rules.patterns) {
+    let re: RegExp;
+    try {
+      re = new RegExp(pattern, "gi");
+    } catch {
+      continue;
+    }
+    for (const match of text.matchAll(re)) {
+      const value = match[0];
+      if (!value) continue;
+      kinds.add("personal_term");
+      if (samples.length < 6) samples.push(`personal_term: ${redactSample(value)}`);
+    }
+  }
+
   scan(text, NOTICE_ONLY, (kind, value) => {
     if (notices.length < 4) notices.push(`${kind}: ${redactSample(value)}`);
   });
 
   const lower = text.toLowerCase();
-  for (const term of terms) {
+  for (const term of rules.terms) {
     if (lower.includes(term.toLowerCase())) {
       kinds.add("personal_term");
       if (samples.length < 6) samples.push(`personal_term: ${redactSample(term)}`);

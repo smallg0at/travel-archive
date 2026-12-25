@@ -12,6 +12,7 @@ import {
   RedactionTermsError,
   removeRedactionTerm,
   replaceRedactionTerms,
+  setRedactionPreset,
 } from "../../redactionTerms.js";
 import {
   resetScreenshotApps,
@@ -111,14 +112,37 @@ export const privacyRoutes = (ctx: RouteContext): Route[] => [
     "POST",
     async (req, res) => {
       if (!localOnly(ctx, req, res)) return;
-      const body = await readJsonBody<{ add?: unknown; remove?: unknown }>(req);
-      const hasAdd = body && Object.prototype.hasOwnProperty.call(body, "add");
-      const hasRemove = body && Object.prototype.hasOwnProperty.call(body, "remove");
-      if (!body || (hasAdd === hasRemove)) {
-        return json(res, 400, { error: "Provide exactly one of add or remove." });
+      const body = await readJsonBody<{
+        add?: unknown;
+        kind?: unknown;
+        remove?: unknown;
+        preset?: unknown;
+        enabled?: unknown;
+      }>(req);
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json(res, 400, { error: "Provide exactly one of add, remove or preset." });
+      }
+      const hasAdd = Object.prototype.hasOwnProperty.call(body, "add");
+      const hasRemove = Object.prototype.hasOwnProperty.call(body, "remove");
+      const hasPreset = Object.prototype.hasOwnProperty.call(body, "preset");
+      const count = [hasAdd, hasRemove, hasPreset].filter(Boolean).length;
+      if (count !== 1) {
+        return json(res, 400, { error: "Provide exactly one of add, remove or preset." });
       }
       try {
-        json(res, 200, hasAdd ? await addRedactionTerm(body.add) : await removeRedactionTerm(body.remove));
+        let next;
+        if (hasPreset) {
+          next = await setRedactionPreset(body.preset, body.enabled);
+        } else if (hasAdd) {
+          const kind = body.kind === undefined ? "literal" : body.kind;
+          if (kind !== "literal" && kind !== "regex") {
+            return json(res, 400, { error: "kind must be literal or regex." });
+          }
+          next = await addRedactionTerm(body.add, kind);
+        } else {
+          next = await removeRedactionTerm(body.remove);
+        }
+        json(res, 200, next);
       } catch (err) {
         const result = statusForError(err);
         json(res, result.status, { error: result.error });
@@ -130,10 +154,18 @@ export const privacyRoutes = (ctx: RouteContext): Route[] => [
     "PUT",
     async (req, res) => {
       if (!localOnly(ctx, req, res)) return;
-      const body = await readJsonBody<{ terms?: unknown }>(req);
+      const body = await readJsonBody<{
+        terms?: unknown;
+        patterns?: unknown;
+        disabledPresets?: unknown;
+      }>(req);
       if (!body || !Array.isArray(body.terms)) return json(res, 400, { error: "terms must be an array of strings." });
       try {
-        json(res, 200, await replaceRedactionTerms(body.terms));
+        json(
+          res,
+          200,
+          await replaceRedactionTerms(body.terms, body.patterns ?? [], body.disabledPresets ?? []),
+        );
       } catch (err) {
         const result = statusForError(err);
         json(res, result.status, { error: result.error });

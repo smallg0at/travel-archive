@@ -1296,10 +1296,21 @@ export interface PrivacyRemoteStatus {
   warning: string | null;
 }
 
+export type RedactionRuleKind = "literal" | "regex" | "preset";
+
+export type RedactionPresetId = "passport" | "bank_card" | "national_id" | "iban" | "booking_reference";
+
+export interface RedactionPreset {
+  id: RedactionPresetId;
+  active: boolean;
+}
+
 export interface MaskedTerm {
   id: string;
   hint: string;
   length: number;
+  kind: RedactionRuleKind;
+  preset?: RedactionPresetId;
 }
 
 export interface RedactionTermsStatus {
@@ -1308,6 +1319,7 @@ export interface RedactionTermsStatus {
   warning: string | null;
   count: number;
   terms: MaskedTerm[];
+  presets: RedactionPreset[];
 }
 
 export interface PrivacyStatus {

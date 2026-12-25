@@ -1,11 +1,9 @@
 /**
- * The Privacy settings that answer the two screenshot-description questions:
- * can this device open existing descriptions, and can this computer write new
- * ones?
+ * Screenshot descriptions: one card that answers both questions together.
  *
  * Reading is a state of this device; writing is a capability of the computer
- * running the server. They share one passphrase, so the reading card links to
- * the writing card's single change form instead of opening a second one.
+ * running the server. They share one passphrase, so the rows and their inline
+ * forms live in one card with one footer, and the local AI service sits below.
  */
 import type { ConfigStatus } from "@travel-archive/shared";
 import { ui } from "./i18n";
@@ -41,17 +39,14 @@ import {
 } from "./privacyState";
 
 /**
- * Shared `screensStatus()` answer for the two screenshot cards, so the reading
- * card's change link and the writing card's single Change passphrase button
- * always agree about this computer's key store.
+ * Shared `screensStatus()` answer for the merged card's server row and
+ * passphrase action. One fetch keeps them agreeing about this computer.
  */
 export interface ScreensServerHub {
   refresh(): Promise<ScreensStatus | null>;
   subscribe(listener: () => void): () => void;
   server(): ScreensStatus | null;
   loaded(): boolean;
-  canChange(): boolean;
-  activateChange: (() => void) | null;
 }
 
 export function createScreensServerHub(): ScreensServerHub {
@@ -63,10 +58,8 @@ export function createScreensServerHub(): ScreensServerHub {
     for (const listener of [...listeners]) listener();
   };
   const hub: ScreensServerHub = {
-    activateChange: null,
     server: () => server,
     loaded: () => loaded,
-    canChange: () => !!server && server.hasKey && server.canStore,
     subscribe(listener) {
       listeners.add(listener);
       listener();
@@ -136,11 +129,12 @@ function passphraseValueText(value: PassphraseRowValue): string {
   }
 }
 
-/** Section 1: can this device open existing descriptions? */
+/** The one merged Screenshot descriptions section. */
 export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElement {
   const s = section(ui.settings.screens);
   const body = s.querySelector(".set-body")!;
 
+  // Reading this device's descriptions.
   const statusRow = row(ui.privacy.screens.onDevice, ui.privacy.screens.loading);
   const detailRow = el<HTMLDivElement>(`<div class="set-row set-reading-detail"><span></span></div>`);
   const detailText = detailRow.querySelector("span")!;
@@ -152,19 +146,6 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
   const forget = button(ui.privacy.screens.forgetOnDevice, () => openForget());
   detailActions.append(unlock, enter, forget);
 
-  const changeRow = el<HTMLDivElement>(
-    `<div class="set-row set-reading-change" hidden><button type="button" class="set-link"></button></div>`,
-  );
-  const changeLink = changeRow.querySelector<HTMLButtonElement>("button")!;
-  changeLink.textContent = ui.privacy.screens.changeLink;
-  changeLink.addEventListener("click", () => {
-    // A pointer to the one writing-card form, never a request of its own.
-    hub.activateChange?.();
-  });
-
-  // The normal Unlock box: a checkbox is offered only where a store can keep
-  // the passphrase, and recovery never asks again because it replaces a copy
-  // that is already there.
   const unlockBox = el<HTMLDivElement>(`<div class="set-box" hidden></div>`);
   const unlockForm = el<HTMLDivElement>(`<div class="set-box-form"></div>`);
   const unlockField = labelledInput(
@@ -184,8 +165,6 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
   const unlockResult = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
   unlockBox.append(unlockForm, unlockResult);
 
-  // Outdated saved-key recovery: one empty password field, existing unlock
-  // validation and persistence order, no remembered checkbox.
   const recoveryBox = el<HTMLDivElement>(`<div class="set-box" hidden></div>`);
   const recoveryForm = el<HTMLDivElement>(`<div class="set-box-form"></div>`);
   const recoveryField = labelledInput(
@@ -212,11 +191,93 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
   forgetActions.append(forgetCancel, forgetYes);
   forgetBox.append(forgetNote, forgetActions);
 
-  const footerNote = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
-  const cardNode = listCard(statusRow, detailRow, changeRow, unlockBox, recoveryBox, forgetBox, footerNote);
-  body.appendChild(cardNode);
+  // What this computer can do to write new descriptions.
+  const readinessRow = row(ui.privacy.describing.thisComputer, ui.privacy.describing.readiness.loading);
+  const keyRow = row(ui.privacy.describing.passphraseRow, ui.privacy.describing.passphraseValue.loading);
+  keyRow.classList.add("set-row-action");
+  const setKey = button(ui.privacy.describing.setPassphrase, () => {
+    const server = hub.server();
+    if (!server) return;
+    const state = currentWriteState();
+    if (state.action === "adopt") {
+      void adoptFromDevice();
+      return;
+    }
+    if (state.action === "none") return;
+    if (!keyBox.hidden) {
+      pass.focus();
+      return;
+    }
+    openKeyBox(state.action === "change");
+  });
+  keyRow.appendChild(setKey);
 
-  const paint = (): void => {
+  const keyBox = el<HTMLDivElement>(`<div class="set-box" hidden></div>`);
+  const keyTitle = el<HTMLParagraphElement>(`<p class="set-box-title"></p>`);
+  const keyForm = el<HTMLDivElement>(`<div class="set-box-form"></div>`);
+  const newField = labelledInput(
+    ui.privacy.describing.newPassphrase,
+    `<input type="password" name="passphrase" autocomplete="new-password" spellcheck="false" />`,
+  );
+  const pass = newField.querySelector<HTMLInputElement>("input")!;
+  const repeatField = labelledInput(
+    ui.privacy.describing.repeatPassphrase,
+    `<input type="password" name="passphrase2" autocomplete="new-password" spellcheck="false" />`,
+  );
+  const pass2 = repeatField.querySelector<HTMLInputElement>("input")!;
+  const keyWarning = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+  const mismatch = el<HTMLParagraphElement>(`<p class="set-note tone-warn" hidden></p>`);
+  mismatch.textContent = ui.generate.screensPassMismatch;
+  const keyActions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
+  const keyCancel = button(ui.common.cancel, () => closeKeyBox(true));
+  const keySave = button(ui.generate.screensPassSave, () => void saveKey(), "primary");
+  keyActions.append(keyCancel, keySave);
+  keyForm.append(newField, repeatField, keyWarning, mismatch, keyActions);
+  const keyResult = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
+  keyBox.append(keyTitle, keyForm, keyResult);
+
+  const footerNote = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+  footerNote.textContent = ui.privacy.screens.sharedNote;
+  const keyNote = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
+
+  let config: ConfigStatus | null = null;
+  let configLoaded = false;
+  let adopting = false;
+  let savingKey = false;
+
+  const choice = providerChoice({
+    envVar: "SCREENSHOT_PROVIDER",
+    scope: "local",
+    value: (next) => next.screenshotProvider,
+    note: ui.privacy.describing.serviceNote,
+    unknownService: ui.generate.screensServiceUnset,
+    onSaved: (next) => {
+      if (!next) return;
+      config = next;
+      configLoaded = true;
+      paintWrite();
+    },
+  });
+
+  // One card: reading rows and boxes, writing rows and box, one shared footer.
+  const cardNode = listCard(
+    statusRow,
+    detailRow,
+    unlockBox,
+    recoveryBox,
+    forgetBox,
+    readinessRow,
+    keyRow,
+    keyBox,
+    footerNote,
+  );
+  body.append(cardNode, keyNote, choice.el);
+
+  // ---------------------------------------------------------------------
+  // Reading this device
+  // ---------------------------------------------------------------------
+
+  const paintReading = (): void => {
     const presentation = deriveReadingPresentation({
       state: screenCaptionsState(),
       count: screenCaptionsCount(),
@@ -268,17 +329,6 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
     unlock.hidden = !canUnlock || !unlockBox.hidden;
     enter.hidden = !canEnter || !recoveryBox.hidden;
     forget.hidden = !canForget || !forgetBox.hidden;
-    changeRow.hidden = !(hub.loaded() && hub.canChange());
-    if (presentation.kind === "outdated") {
-      footerNote.textContent =
-        hub.loaded() && !hub.canChange()
-          ? isPhoneSurface
-            ? ui.privacy.screens.readOnlyPhone
-            : ui.privacy.screens.readOnlyOther
-          : ui.privacy.screens.changedCardHelp;
-    } else {
-      footerNote.textContent = ui.privacy.screens.readNote;
-    }
   };
 
   const resetUnlock = (): void => {
@@ -294,7 +344,7 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
 
   const closeUnlock = (returnFocus: boolean): void => {
     resetUnlock();
-    paint();
+    paintReading();
     if (returnFocus) {
       if (!unlock.hidden) unlock.focus();
       else if (!enter.hidden) enter.focus();
@@ -312,7 +362,7 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
     unlockSave.disabled = false;
     rememberRow.hidden = true;
     remember.checked = false;
-    paint();
+    paintReading();
     void screenKeyCanPersist().then((can) => {
       if (unlockBox.hidden) return;
       rememberRow.hidden = !can;
@@ -365,7 +415,7 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
 
   const closeRecovery = (returnFocus: boolean): void => {
     resetRecovery();
-    paint();
+    paintReading();
     if (returnFocus) {
       if (!enter.hidden) enter.focus();
       else if (!unlock.hidden) unlock.focus();
@@ -381,7 +431,7 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
     recoveryResult.hidden = true;
     recoveryResult.classList.remove("tone-warn");
     recoverySave.disabled = false;
-    paint();
+    paintReading();
     recoveryPass.focus();
   }
 
@@ -426,7 +476,7 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
 
   const closeForget = (returnFocus: boolean): void => {
     hideForget();
-    paint();
+    paintReading();
     if (returnFocus) {
       if (!forget.hidden) forget.focus();
       else if (!enter.hidden) enter.focus();
@@ -439,7 +489,7 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
     resetRecovery();
     forgetBox.hidden = false;
     forgetYes.disabled = false;
-    paint();
+    paintReading();
     forgetCancel.focus();
   }
 
@@ -453,128 +503,13 @@ export function screenshotDescriptionsSection(hub: ScreensServerHub): HTMLElemen
     hideForget();
     resetUnlock();
     resetRecovery();
-    paint();
+    paintReading();
     if (!unlock.hidden) unlock.focus();
   }
 
-  unlock.addEventListener("click", openUnlock);
-  enter.addEventListener("click", openRecovery);
-  forget.addEventListener("click", openForget);
-  unlockCancel.addEventListener("click", () => closeUnlock(true));
-  unlockSave.addEventListener("click", () => void saveUnlock());
-  unlockPass.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      if (!unlockSave.disabled) void saveUnlock();
-    }
-  });
-  unlockBox.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    closeUnlock(true);
-  });
-
-  recoveryCancel.addEventListener("click", () => closeRecovery(true));
-  recoverySave.addEventListener("click", () => void saveRecovery());
-  recoveryPass.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      if (!recoverySave.disabled) void saveRecovery();
-    }
-  });
-  recoveryBox.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    closeRecovery(true);
-  });
-
-  forgetCancel.addEventListener("click", () => closeForget(true));
-  forgetBox.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    closeForget(true);
-  });
-
-  onScreenCaptions(() => paint());
-  hub.subscribe(() => paint());
-  paint();
-  void hub.refresh();
-  return s;
-}
-
-/** Section 2: can this computer write new descriptions, and with which service? */
-export function describingScreensSection(hub: ScreensServerHub): HTMLElement {
-  const s = section(ui.privacy.describing.title);
-  const body = s.querySelector(".set-body")!;
-
-  const readinessRow = row(ui.privacy.describing.thisComputer, ui.privacy.describing.readiness.loading);
-  const keyRow = row(ui.privacy.describing.passphraseRow, ui.privacy.describing.passphraseValue.loading);
-  keyRow.classList.add("set-row-action");
-  const setKey = button(ui.privacy.describing.setPassphrase, () => {
-    const server = hub.server();
-    if (!server) return;
-    const state = currentWriteState();
-    if (state.action === "adopt") {
-      void adoptFromDevice();
-      return;
-    }
-    if (state.action === "none") return;
-    if (!keyBox.hidden) {
-      pass.focus();
-      return;
-    }
-    openKeyBox(state.action === "change");
-  });
-  keyRow.appendChild(setKey);
-
-  const keyBox = el<HTMLDivElement>(`<div class="set-box" hidden></div>`);
-  const keyTitle = el<HTMLParagraphElement>(`<p class="set-box-title"></p>`);
-  const keyForm = el<HTMLDivElement>(`<div class="set-box-form"></div>`);
-  const newField = labelledInput(
-    ui.privacy.describing.newPassphrase,
-    `<input type="password" name="passphrase" autocomplete="new-password" spellcheck="false" />`,
-  );
-  const pass = newField.querySelector<HTMLInputElement>("input")!;
-  const repeatField = labelledInput(
-    ui.privacy.describing.repeatPassphrase,
-    `<input type="password" name="passphrase2" autocomplete="new-password" spellcheck="false" />`,
-  );
-  const pass2 = repeatField.querySelector<HTMLInputElement>("input")!;
-  const keyWarning = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
-  const mismatch = el<HTMLParagraphElement>(`<p class="set-note tone-warn" hidden></p>`);
-  mismatch.textContent = ui.generate.screensPassMismatch;
-  const keyActions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
-  const keyCancel = button(ui.common.cancel, () => closeKeyBox(true));
-  const keySave = button(ui.generate.screensPassSave, () => void saveKey(), "primary");
-  keyActions.append(keyCancel, keySave);
-  keyForm.append(newField, repeatField, keyWarning, mismatch, keyActions);
-  const keyResult = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
-  keyBox.append(keyTitle, keyForm, keyResult);
-
-  const cardHelp = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
-  cardHelp.textContent = ui.privacy.describing.cardHelp;
-  const keyNote = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
-
-  const choice = providerChoice({
-    envVar: "SCREENSHOT_PROVIDER",
-    scope: "local",
-    value: (config) => config.screenshotProvider,
-    note: ui.privacy.describing.serviceNote,
-    unknownService: ui.generate.screensServiceUnset,
-    onSaved: (next) => {
-      if (!next) return;
-      config = next;
-      configLoaded = true;
-      paintWrite();
-    },
-  });
-
-  body.append(listCard(readinessRow, keyRow, keyBox, cardHelp), keyNote, choice.el);
-
-  let config: ConfigStatus | null = null;
-  let configLoaded = false;
-  let adopting = false;
-  let savingKey = false;
+  // ---------------------------------------------------------------------
+  // Describing new screenshots on this computer
+  // ---------------------------------------------------------------------
 
   const currentWriteState = (): ScreensWriteState => {
     const loaded = hub.loaded() && configLoaded;
@@ -607,7 +542,7 @@ export function describingScreensSection(hub: ScreensServerHub): HTMLElement {
         ? ui.generate.screensPassDoneAdopted(result.described, result.fingerprint)
         : ui.generate.screensPassDoneSet;
 
-  const paintWrite = (): void => {
+  function paintWrite(): void {
     const state = currentWriteState();
     setRowValue(readinessRow, readinessText(state.readiness));
     setRowValue(keyRow, passphraseValueText(state.passphrase));
@@ -617,16 +552,7 @@ export function describingScreensSection(hub: ScreensServerHub): HTMLElement {
     else if (state.action === "adopt") setKey.textContent = ui.privacy.describing.adoptPassphrase;
     else if (state.action === "set") setKey.textContent = ui.privacy.describing.setPassphrase;
     setKey.disabled = adopting;
-    if (state.action === "change") {
-      hub.activateChange = () => {
-        setKey.scrollIntoView?.({ block: "center" });
-        setKey.focus();
-        setKey.click();
-      };
-    } else {
-      hub.activateChange = null;
-    }
-  };
+  }
 
   const openKeyBox = (hasKey: boolean): void => {
     keyBox.hidden = false;
@@ -731,13 +657,53 @@ export function describingScreensSection(hub: ScreensServerHub): HTMLElement {
       keyResult.hidden = false;
       keyResult.textContent = (err as Error).message;
       keyResult.classList.add("tone-warn");
-      savingKey = false;
-      refreshKeySave();
     } finally {
       savingKey = false;
       refreshKeySave();
     }
   }
+
+  // ---------------------------------------------------------------------
+  // Wiring
+  // ---------------------------------------------------------------------
+
+  unlock.addEventListener("click", openUnlock);
+  enter.addEventListener("click", openRecovery);
+  forget.addEventListener("click", openForget);
+  unlockCancel.addEventListener("click", () => closeUnlock(true));
+  unlockSave.addEventListener("click", () => void saveUnlock());
+  unlockPass.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (!unlockSave.disabled) void saveUnlock();
+    }
+  });
+  unlockBox.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    closeUnlock(true);
+  });
+
+  recoveryCancel.addEventListener("click", () => closeRecovery(true));
+  recoverySave.addEventListener("click", () => void saveRecovery());
+  recoveryPass.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (!recoverySave.disabled) void saveRecovery();
+    }
+  });
+  recoveryBox.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    closeRecovery(true);
+  });
+
+  forgetCancel.addEventListener("click", () => closeForget(true));
+  forgetBox.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    closeForget(true);
+  });
 
   for (const field of [pass, pass2]) {
     field.addEventListener("input", refreshKeySave);
@@ -754,7 +720,11 @@ export function describingScreensSection(hub: ScreensServerHub): HTMLElement {
   });
 
   hub.subscribe(() => paintWrite());
-  onScreenCaptions(() => paintWrite());
+  onScreenCaptions(() => {
+    paintReading();
+    paintWrite();
+  });
+  paintReading();
   paintWrite();
   void hub.refresh();
   void getConfig().then((next) => {

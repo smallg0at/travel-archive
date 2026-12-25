@@ -13,6 +13,7 @@ import { renderRoutes } from "../src/server/routes/render.js";
 import { archiveRoutes } from "../src/server/routes/archive.js";
 import { syncRoutes } from "../src/server/routes/sync.js";
 import { mayBeAnalyzed } from "../src/screenshots.js";
+import { detectSensitive } from "../src/sensitive.js";
 import { photoForRemoteReader, privacyPolicySnapshot, saveRemotePrivacy } from "../src/privacyPolicy.js";
 import { redactShardForGuest } from "../src/server/shardView.js";
 import { resetRemoteArchiveCache } from "../src/remoteArchiveView.js";
@@ -280,8 +281,11 @@ describe("redaction terms store and API", () => {
     expect(first.body).not.toContain("Yuchen Liu");
     const terms = first.json().terms;
     expect(terms.status).toBe("ok");
-    expect(terms.count).toBe(1);
-    expect(terms.terms).toHaveLength(1);
+    expect(terms.count).toBe(6);
+    expect(terms.terms).toHaveLength(6);
+    expect(terms.terms.slice(1).map((row: any) => row.kind)).toEqual(["preset", "preset", "preset", "preset", "preset"]);
+    expect(terms.presets).toHaveLength(5);
+    expect(terms.presets.every((preset: any) => preset.active)).toBe(true);
     expect(terms.terms[0].hint).not.toBe("Yuchen Liu");
     expect(terms.terms[0].hint.startsWith("Yu")).toBe(true);
     expect(terms.terms[0].length).toBe(10);
@@ -294,7 +298,7 @@ describe("redaction terms store and API", () => {
     const added = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { add: "  Another Name  " });
     expect(added.status).toBe(200);
     expect(added.body).not.toContain("Another Name");
-    expect(added.json().count).toBe(2);
+    expect(added.json().count).toBe(7);
     const duplicate = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { add: "another name" });
     expect(duplicate.status).toBe(400);
     const tooShort = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { add: " ab " });
@@ -307,7 +311,7 @@ describe("redaction terms store and API", () => {
 
     const removed = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { remove: id });
     expect(removed.status).toBe(200);
-    expect(removed.json().count).toBe(1);
+    expect(removed.json().count).toBe(6);
     expect(removed.body).not.toContain("Yuchen Liu");
     const badRemove = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { remove: id });
     expect(badRemove.status).toBe(400);
@@ -326,12 +330,124 @@ describe("redaction terms store and API", () => {
     expect(await readFile(join(home, "redaction-terms.json"), "utf-8")).toBe("{oops");
     const replaced = await invoke(routes, "PUT", "/settings/privacy/terms/replace", LOCAL, { terms: ["Valid Name"] });
     expect(replaced.status).toBe(200);
-    expect(replaced.json()).toMatchObject({ status: "ok", count: 1 });
+    expect(replaced.json()).toMatchObject({ status: "ok", count: 6 });
     expect(replaced.body).not.toContain("Valid Name");
+
+  });
+
+  it("starts with shipped presets active without creating session files on read", async () => {
+    const routes = privacyRoutes(ctx);
+    const read = await invoke(routes, "GET", "/settings/privacy", LOCAL);
+    expect(read.status).toBe(200);
+    const terms = read.json().terms;
+    expect(terms).toMatchObject({ status: "missing", count: 5 });
+    expect(terms.terms.map((row: any) => row.kind)).toEqual(["preset", "preset", "preset", "preset", "preset"]);
+    expect(terms.terms.map((row: any) => row.preset)).toEqual(["passport", "bank_card", "national_id", "iban", "booking_reference"]);
+    expect(terms.terms.map((row: any) => row.id)).toEqual([
+      "preset:passport",
+      "preset:bank_card",
+      "preset:national_id",
+      "preset:iban",
+      "preset:booking_reference",
+    ]);
+    const names = await readdir(home, { recursive: true });
+    expect(names.filter((name) => /redaction-terms|privacy-terms-id/.test(String(name)))).toEqual([]);
+  });
+
+  it("turns presets off and back on, both by id and by removing their masked row", async () => {
+    const routes = privacyRoutes(ctx);
+    const off = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { preset: "passport", enabled: false });
+    expect(off.status).toBe(200);
+    expect(off.json().count).toBe(4);
+    expect(off.json().presets.find((preset: any) => preset.id === "passport")).toMatchObject({ active: false });
+    const saved = JSON.parse(await readFile(join(home, "redaction-terms.json"), "utf-8"));
+    expect(saved).toMatchObject({ terms: [], patterns: [], disabledPresets: ["passport"] });
+    expect((await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { remove: "preset:passport" })).status).toBe(400);
+    const back = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { preset: "passport", enabled: true });
+    expect(back.status).toBe(200);
+    expect(back.json().count).toBe(5);
+    expect(back.json().presets.every((preset: any) => preset.active)).toBe(true);
+    const row = back.json().terms.find((term: any) => term.preset === "passport");
+    expect(row).toMatchObject({ id: "preset:passport", kind: "preset" });
+    const removed = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { remove: row.id });
+    expect(removed.status).toBe(200);
+    expect(removed.json().count).toBe(4);
+    expect((await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { preset: "passport", enabled: "no" })).status).toBe(400);
+    expect((await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { preset: "unknown", enabled: false })).status).toBe(400);
+  });
+
+  it("stores regex rules with masked output, validates syntax, and replaces all rule kinds atomically", async () => {
+    const routes = privacyRoutes(ctx);
+    const expression = "(?:alice|bob)\\s+example";
+    const added = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { add: expression, kind: "regex" });
+    expect(added.status).toBe(200);
+    expect(added.body).not.toContain(expression);
+    expect(added.body).not.toContain("alice");
+    const regexRow = added.json().terms.find((row: any) => row.kind === "regex");
+    expect(regexRow).toMatchObject({ kind: "regex", length: expression.length });
+    expect(regexRow.hint.startsWith("\u2022")).toBe(true);
+    expect(regexRow.hint.replace(/\u2022/g, "")).toBe("");
+    expect(regexRow.id).toBeTruthy();
+    expect(added.json().count).toBe(6);
+    const stored = JSON.parse(await readFile(join(home, "redaction-terms.json"), "utf-8"));
+    expect(stored.patterns).toEqual([expression]);
+
+    const duplicate = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { add: expression, kind: "regex" });
+    expect(duplicate.status).toBe(400);
+    const invalid = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { add: "[unclosed", kind: "regex" });
+    expect(invalid.status).toBe(400);
+    expect(invalid.json().error).toContain("not valid");
+    expect((await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { add: "", kind: "regex" })).status).toBe(400);
+    expect((await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { add: "a".repeat(257), kind: "regex" })).status).toBe(400);
+    expect((await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { add: "Valid Name", kind: "other" })).status).toBe(400);
+    expect(JSON.parse(await readFile(join(home, "redaction-terms.json"), "utf-8")).patterns).toEqual([expression]);
+
+    const mixed = await invoke(routes, "PUT", "/settings/privacy/terms/replace", LOCAL, {
+      terms: ["Alice Example"],
+      patterns: ["alice\\s+example"],
+      disabledPresets: ["passport"],
+    });
+    expect(mixed.status).toBe(200);
+    expect(mixed.body).not.toContain("Alice Example");
+    expect(mixed.body).not.toContain("alice\\s+example");
+    expect(mixed.json().count).toBe(6);
+    expect(mixed.json().terms.map((row: any) => row.kind)).toEqual(["literal", "regex", "preset", "preset", "preset", "preset"]);
+    expect(mixed.json().presets.map((preset: any) => preset.active)).toEqual([false, true, true, true, true]);
+    const storedMixed = JSON.parse(await readFile(join(home, "redaction-terms.json"), "utf-8"));
+    expect(storedMixed).toEqual({
+      terms: ["Alice Example"],
+      patterns: ["alice\\s+example"],
+      disabledPresets: ["passport"],
+    });
+
+    expect((await invoke(routes, "PUT", "/settings/privacy/terms/replace", LOCAL, { terms: [], patterns: ["("] })).status).toBe(400);
+    expect((await invoke(routes, "PUT", "/settings/privacy/terms/replace", LOCAL, { terms: [], disabledPresets: ["nope"] })).status).toBe(400);
+    expect((await invoke(routes, "PUT", "/settings/privacy/terms/replace", LOCAL, { terms: [], patterns: "x" })).status).toBe(400);
+    expect(JSON.parse(await readFile(join(home, "redaction-terms.json"), "utf-8"))).toEqual(storedMixed);
+
+    const removedOld = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { remove: regexRow.id });
+    expect(removedOld.status).toBe(400);
+    const currentRegex = mixed.json().terms.find((row: any) => row.kind === "regex");
+    const removed = await invoke(routes, "POST", "/settings/privacy/terms", LOCAL, { remove: currentRegex.id });
+    expect(removed.status).toBe(200);
+    expect(removed.json().terms.some((row: any) => row.kind === "regex")).toBe(false);
+  });
+
+  it("matches case-insensitive regex and literal rules, and respects disabled presets", async () => {
+    const passportText = "Passport AB1234567";
+    expect(detectSensitive(passportText, [])?.kinds).toContain("passport_or_id");
+    const rules = { terms: ["Alice Example"], patterns: ["alice\\s+example"], disabledPresets: ["passport" as const] };
+    expect(detectSensitive(passportText, rules)?.kinds ?? []).not.toContain("passport_or_id");
+    const matched = detectSensitive("Met ALICE EXAMPLE and alice   example.", rules);
+    expect(matched?.kinds).toContain("personal_term");
+    expect(matched?.samples.length).toBeGreaterThanOrEqual(1);
+    expect(matched?.samples.join(" ")).not.toContain("ALICE EXAMPLE");
+    expect(detectSensitive("Just a quiet street.", rules)).toBeNull();
   });
 });
 
 describe("remote privacy policy and view enforcement", () => {
+
   it("defaults preserve current visibility, validates types, hides and strips per policy, fails closed on corrupt file", async () => {
     const routes = privacyRoutes(ctx);
     const initial = await invoke(routes, "GET", "/settings/privacy", LOCAL);

@@ -370,15 +370,25 @@ pseudo-element keeps a 44px vertical touch area.
 ### Privacy settings
 
 Geometry and placement follow the privacy settings proposal: the writable
-sidebar gains a Privacy group (隐私) with five sections, while Archive (档案)
-owns Local rendering and its `FFMPEG_PATH` field. The screenshot-description
-section keeps one shared server status hub: the writing card owns the single
-set/adopt/change form and the reading card links to it. A saved phone or browser
-key that no longer opens the uploaded file shows Passphrase changed with
-recovery by entering the new passphrase or Forget; a wrong typed phrase stays a
-form error and damaged ciphertext keeps its own error. Read-only phones get no
-change link and say that changing the archive passphrase happens on the writing
-computer.
+sidebar gains a Privacy group (隐私) with four sections, while Archive (档案)
+owns Local rendering and its `FFMPEG_PATH` field. Reading and writing
+screenshot descriptions are merged into one `Screenshot descriptions` section
+and one card with one footer: this-device state, read count, Forget, this
+computer's readiness, one passphrase row, and a single inline form for Set,
+Change or Adopt. The old separate `Describing new screenshots` section and
+cross-link are gone; the local screenshot provider sits below the card. An
+outdated saved key shows Passphrase changed with recovery by entering the new
+passphrase or Forget; a wrong typed phrase stays a form error and damaged
+ciphertext keeps its own error. Read-only phones state that the archive
+passphrase is changed on the writing computer.
+
+Redaction rules support literal text, regular expressions and five built-in
+presets (Passport number, Bank card number, National ID number, IBAN, Booking
+reference), all enabled by default. The editor has a Fluent segmented Text /
+Regex switch, per-kind placeholders, inline syntax and length errors before
+saving, masked row hints (regex never shows characters), and a strip of
+turned-off presets that re-enables one on click. Removing an active preset row
+turns that preset off without touching the others.
 
 The observed-app allowlist can be large (hundreds of packages). Its section
 shows the first 12 allowed-first rows with a package filter and an explicit

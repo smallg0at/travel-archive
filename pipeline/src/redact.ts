@@ -2,7 +2,7 @@ import type { PhotoRecord, PhotoShard } from "@travel-archive/shared";
 import { ArchiveBusyError, releaseLockOnExit, withArchiveLock } from "./lock.js";
 import { getAccessToken } from "./auth.js";
 import { loadIndex, loadShard, saveShard } from "./archiveStore.js";
-import { detectSensitive, flagFor, loadRedactionTerms, withheldFromSummaries } from "./sensitive.js";
+import { detectSensitive, flagFor, loadRedactionRules, withheldFromSummaries } from "./sensitive.js";
 import { mayBeAnalyzed } from "./screenshots.js";
 
 /**
@@ -138,11 +138,11 @@ async function runMain() {
     return;
   }
 
-  const terms = await loadRedactionTerms();
+  const rules = await loadRedactionRules();
   console.log(
-    terms.length > 0
-      ? `Loaded ${terms.length} personal term(s) from pipeline/redaction-terms.json.`
-      : "No personal terms configured — add your name to pipeline/redaction-terms.json so it can be caught.",
+    rules.terms.length > 0 || rules.patterns.length > 0
+      ? `Loaded ${rules.terms.length} personal term(s) and ${rules.patterns.length} regular expression(s) from pipeline/redaction-terms.json.`
+      : "No personal terms configured. Add your name to pipeline/redaction-terms.json so it can be caught.",
   );
   console.log(`Checking ${months.length} month(s)...\n`);
 
@@ -160,7 +160,7 @@ async function runMain() {
       if (!photo.extractedText) continue;
       transcribed++;
 
-      const detection = detectSensitive(photo.extractedText, terms);
+      const detection = detectSensitive(photo.extractedText, rules);
       if (!detection) continue;
 
       // Contact details alone don't withhold anything — see NOTICE_ONLY in

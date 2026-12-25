@@ -1,11 +1,11 @@
 /**
- * The Privacy group's five sections.
+ * The Privacy group's four sections.
  *
- * Order is part of the design: reading descriptions, writing descriptions,
- * which apps may be described, redaction terms, then what shared readers see.
- * Every section loads and saves on its own; nothing here replaces the whole
- * pane on a save.
+ * Order is part of the design: one screenshot descriptions card, the apps
+ * allowlist, redaction rules, then what shared readers see. Every section
+ * loads and saves on its own; nothing here replaces the whole pane on a save.
  */
+import type { RedactionPresetId, RedactionRuleKind } from "@travel-archive/shared";
 import { num, ui } from "./i18n";
 import { el } from "./photoUi";
 import {
@@ -15,6 +15,7 @@ import {
   replaceRedactionTerms,
   resetScreenshotApps,
   screenshotAppsStatus,
+  setRedactionPreset,
   setRemotePrivacy,
   setScreenshotApp,
   type MaskedTerm,
@@ -24,18 +25,19 @@ import {
   type ScreenshotAppsStatus,
 } from "./backend";
 import { button, card, labelledInput, listCard, section } from "./settingsUi";
+import { createScreensServerHub, screenshotDescriptionsSection } from "./screensSettings";
 import {
-  createScreensServerHub,
-  describingScreensSection,
-  screenshotDescriptionsSection,
-} from "./screensSettings";
-import { appStateKind, validateTermInput } from "./privacyState";
+  appStateKind,
+  inactivePresets,
+  redactionRowParts,
+  validateRegexInput,
+  validateTermInput,
+} from "./privacyState";
 
 export function privacySections(): (HTMLElement | null)[] {
   const hub = createScreensServerHub();
   return [
     screenshotDescriptionsSection(hub),
-    describingScreensSection(hub),
     screenshotAppsSection(),
     redactionTermsSection(),
     sharedReadersSection(),
@@ -341,19 +343,29 @@ function screenshotAppsSection(): HTMLElement {
 
   return s;
 }
-function termErrorMessage(err: unknown): string {
+function termErrorMessage(err: unknown, kind: "literal" | "regex"): string {
   const error = err as { message?: string; code?: string };
   const code = (error?.code ?? "").toLowerCase();
   const message = error?.message ?? String(err);
   if (code.includes("duplicate") || /duplicate|already listed|already exists/i.test(message)) {
-    return ui.privacy.terms.duplicate;
+    return kind === "regex" ? ui.privacy.terms.regexDuplicate : ui.privacy.terms.duplicate;
   }
+  if (/enter a regular expression/i.test(message)) return ui.privacy.terms.regexEmpty;
+  if (/not valid|syntax/i.test(message)) return ui.privacy.terms.regexInvalid;
+  if (/at most 256/i.test(message)) return ui.privacy.terms.regexLong;
   if (code.includes("short") || /at least 3|too short/i.test(message)) return ui.privacy.terms.short;
-  if (code.includes("long") || /at most 120|too long/i.test(message)) return ui.privacy.terms.long;
+  if (code.includes("long") || /at most 120|too long/i.test(message)) {
+    return kind === "regex" ? ui.privacy.terms.regexLong : ui.privacy.terms.long;
+  }
   return message;
 }
 
-/** Section 4: masked redaction term rows and an add field. */
+function redactionPresetName(id: RedactionPresetId | undefined, fallback = ""): string {
+  if (!id) return fallback;
+  return ui.privacy.terms.presets[id] ?? fallback;
+}
+
+/** Section 3: literal, regex and built-in redaction rules. */
 function redactionTermsSection(): HTMLElement {
   const s = section(ui.privacy.terms.title);
   const body = s.querySelector(".set-body")!;
@@ -382,51 +394,141 @@ function redactionTermsSection(): HTMLElement {
 
   const termCard = listCard();
   termCard.hidden = true;
+
   const addBlock = el<HTMLDivElement>(`<div class="set-term-add"></div>`);
-  const addField = labelledInput(
-    ui.privacy.terms.addLabel,
-    `<input type="text" class="set-term-input" name="redaction-term" autocomplete="off" spellcheck="false" />`,
+  const addRow = el<HTMLDivElement>(`<div class="set-term-add-row"></div>`);
+  const kindGroup = el<HTMLDivElement>(`<div class="set-term-kind" role="group"></div>`);
+  kindGroup.setAttribute("aria-label", ui.privacy.terms.kindLabel);
+  const literalKind = el<HTMLButtonElement>(
+    `<button type="button" class="active" aria-pressed="true"></button>`,
   );
-  const termInput = addField.querySelector<HTMLInputElement>("input")!;
+  literalKind.textContent = ui.privacy.terms.kindLiteral;
+  const regexKind = el<HTMLButtonElement>(`<button type="button" aria-pressed="false"></button>`);
+  regexKind.textContent = ui.privacy.terms.kindRegex;
+  kindGroup.append(literalKind, regexKind);
+  const kindButtons = [literalKind, regexKind];
+
+  const termInput = el<HTMLInputElement>(
+    `<input type="text" class="set-select set-term-input" name="redaction-rule" autocomplete="off" spellcheck="false" />`,
+  );
   const fieldMessage = el<HTMLParagraphElement>(`<p class="set-progress" aria-live="polite" hidden></p>`);
-  const addActions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
+  const regexNote = el<HTMLParagraphElement>(`<p class="set-note set-term-regex-note"></p>`);
+  regexNote.textContent = ui.privacy.terms.regexNote;
   const addButton = button(ui.privacy.terms.addButton, () => void addTerm(), "primary");
-  addActions.appendChild(addButton);
-  addBlock.append(addField, fieldMessage, addActions);
+  addRow.append(kindGroup, termInput, addButton);
+  addBlock.append(addRow, fieldMessage, regexNote);
+
+  const inactiveStrip = el<HTMLDivElement>(`<div class="set-term-presets" hidden></div>`);
+  const inactiveLabel = el<HTMLSpanElement>(`<span class="set-term-presets-label"></span>`);
+  inactiveLabel.textContent = ui.privacy.terms.inactivePresets;
+  const inactiveButtons = el<HTMLDivElement>(`<div class="set-term-preset-chips"></div>`);
+  inactiveStrip.append(inactiveLabel, inactiveButtons);
+
   const footerNote = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
   footerNote.textContent = ui.privacy.terms.applyNote;
-  termCard.append(addBlock, footerNote);
+  termCard.append(addBlock, inactiveStrip, footerNote);
 
   const statusLine = el<HTMLParagraphElement>(`<p class="set-progress" aria-live="polite" hidden></p>`);
   body.append(intro, loading, warningCard, termCard, statusLine);
 
   let status: RedactionTermsStatus | null = null;
+  let kind: "literal" | "regex" = "literal";
   let savingAdd = false;
   let savingId: string | null = null;
+  let savingPreset: RedactionPresetId | null = null;
   let replacing = false;
   let confirmingReplace = false;
   const rowNodes: HTMLElement[] = [];
+  const rowRemoveButtons: HTMLButtonElement[] = [];
+  const presetEnableButtons: HTMLButtonElement[] = [];
+
+  const mutating = (): boolean =>
+    savingAdd || savingId !== null || savingPreset !== null || replacing;
+
+  const setTermKind = (next: "literal" | "regex"): void => {
+    kind = next;
+    literalKind.classList.toggle("active", next === "literal");
+    literalKind.setAttribute("aria-pressed", String(next === "literal"));
+    regexKind.classList.toggle("active", next === "regex");
+    regexKind.setAttribute("aria-pressed", String(next === "regex"));
+    const placeholder = next === "regex" ? ui.privacy.terms.regexPlaceholder : ui.privacy.terms.literalPlaceholder;
+    termInput.placeholder = placeholder;
+    termInput.setAttribute("aria-label", placeholder);
+    fieldMessage.hidden = true;
+    fieldMessage.classList.remove("tone-warn");
+  };
+
+  const syncControls = (): void => {
+    if (!status) return;
+    const malformed = status.status === "malformed";
+    const busy = mutating();
+    termInput.disabled = malformed;
+    for (const kindButton of kindButtons) kindButton.disabled = malformed || savingAdd || replacing;
+    addButton.disabled = malformed || busy;
+    for (const buttonNode of rowRemoveButtons) buttonNode.disabled = busy;
+    for (const buttonNode of presetEnableButtons) buttonNode.disabled = busy;
+  };
+
+  const rowLabels = {
+    prefix: (ruleKind: RedactionRuleKind): string =>
+      ruleKind === "literal"
+        ? ui.privacy.terms.prefixLiteral
+        : ruleKind === "regex"
+          ? ui.privacy.terms.prefixRegex
+          : ui.privacy.terms.prefixPreset,
+    presetName: (id: RedactionPresetId): string => redactionPresetName(id),
+  };
 
   const termRow = (term: MaskedTerm): HTMLElement => {
     const rowNode = el<HTMLDivElement>(
       `<div class="set-row set-term-row"><span class="set-term-hint"></span><span class="set-term-meta"><span class="set-term-length"></span></span></div>`,
     );
-    rowNode.querySelector(".set-term-hint")!.textContent = term.hint;
-    rowNode.querySelector(".set-term-length")!.textContent = ui.privacy.terms.characters(term.length);
+    rowNode.dataset.ruleId = term.id;
+    rowNode.dataset.kind = term.kind;
+    const parts = redactionRowParts(term, rowLabels);
+    rowNode.querySelector(".set-term-hint")!.textContent = `${parts.prefix} · ${parts.text}`;
+    const lengthNode = rowNode.querySelector<HTMLSpanElement>(".set-term-length")!;
+    if (parts.length === null) {
+      lengthNode.hidden = true;
+    } else {
+      lengthNode.textContent = ui.privacy.terms.characters(parts.length);
+    }
     const removeButton = button(ui.privacy.terms.remove, () => void removeTerm(term.id, removeButton));
-    removeButton.disabled = savingAdd || savingId !== null || replacing;
+    rowRemoveButtons.push(removeButton);
     rowNode.querySelector(".set-term-meta")!.appendChild(removeButton);
     return rowNode;
   };
 
   const renderRows = (): void => {
     for (const node of rowNodes.splice(0)) node.remove();
+    rowRemoveButtons.length = 0;
     if (!status || status.status === "malformed") return;
     for (const term of status.terms) {
       const rowNode = termRow(term);
       termCard.insertBefore(rowNode, footerNote);
       rowNodes.push(rowNode);
     }
+  };
+
+  const renderInactivePresets = (): void => {
+    inactiveButtons.replaceChildren();
+    presetEnableButtons.length = 0;
+    const ids = status && status.status !== "malformed" ? inactivePresets(status.presets) : [];
+    inactiveStrip.hidden = ids.length === 0;
+    for (const id of ids) {
+      const name = redactionPresetName(id);
+      const enableButton = button(name, () => void enablePreset(id, enableButton));
+      enableButton.classList.add("set-preset-chip");
+      enableButton.setAttribute("aria-label", ui.privacy.terms.enablePreset(name));
+      inactiveButtons.appendChild(enableButton);
+      presetEnableButtons.push(enableButton);
+    }
+  };
+
+  const refresh = (): void => {
+    renderRows();
+    renderInactivePresets();
+    syncControls();
   };
 
   const applyTerms = (next: RedactionTermsStatus): void => {
@@ -438,9 +540,7 @@ function redactionTermsSection(): HTMLElement {
     confirmingReplace = false;
     replaceConfirm.disabled = false;
     termCard.hidden = false;
-    addButton.disabled = malformed || savingAdd;
-    termInput.disabled = malformed;
-    renderRows();
+    refresh();
   };
 
   const openReplaceConfirm = (): void => {
@@ -462,10 +562,11 @@ function redactionTermsSection(): HTMLElement {
     if (replacing) return;
     replacing = true;
     replaceConfirm.disabled = true;
+    syncControls();
     statusLine.hidden = true;
     statusLine.classList.remove("tone-warn");
     try {
-      const next = await replaceRedactionTerms([]);
+      const next = await replaceRedactionTerms([], [], []);
       replacing = false;
       fieldMessage.hidden = true;
       applyTerms(next);
@@ -476,6 +577,7 @@ function redactionTermsSection(): HTMLElement {
     } catch (err) {
       replacing = false;
       replaceConfirm.disabled = false;
+      syncControls();
       statusLine.hidden = false;
       statusLine.classList.add("tone-warn");
       statusLine.textContent = (err as Error).message;
@@ -483,24 +585,35 @@ function redactionTermsSection(): HTMLElement {
     }
   }
 
+  function termProblemText(value: "literal" | "regex", problem: string): string {
+    if (value === "regex") {
+      if (problem === "empty") return ui.privacy.terms.regexEmpty;
+      if (problem === "long") return ui.privacy.terms.regexLong;
+      return ui.privacy.terms.regexInvalid;
+    }
+    return problem === "short" ? ui.privacy.terms.short : ui.privacy.terms.long;
+  }
+
   async function addTerm(): Promise<void> {
-    if (!status || status.status === "malformed" || savingAdd) return;
-    const checked = validateTermInput(termInput.value);
+    if (!status || status.status === "malformed" || mutating()) return;
+    const checked =
+      kind === "regex" ? validateRegexInput(termInput.value) : validateTermInput(termInput.value);
     fieldMessage.classList.remove("tone-warn");
     statusLine.hidden = true;
     statusLine.classList.remove("tone-warn");
     if (!checked.ok) {
       fieldMessage.hidden = false;
       fieldMessage.classList.add("tone-warn");
-      fieldMessage.textContent = checked.problem === "short" ? ui.privacy.terms.short : ui.privacy.terms.long;
+      fieldMessage.textContent = termProblemText(kind, checked.problem);
       termInput.focus();
       return;
     }
+    const addedKind = kind;
     savingAdd = true;
-    addButton.disabled = true;
     fieldMessage.hidden = true;
+    syncControls();
     try {
-      const next = await addRedactionTerm(checked.value);
+      const next = await addRedactionTerm(checked.value, addedKind);
       savingAdd = false;
       termInput.value = "";
       applyTerms(next);
@@ -510,18 +623,19 @@ function redactionTermsSection(): HTMLElement {
       termInput.focus();
     } catch (err) {
       savingAdd = false;
-      addButton.disabled = false;
+      syncControls();
       fieldMessage.hidden = false;
       fieldMessage.classList.add("tone-warn");
-      fieldMessage.textContent = termErrorMessage(err);
+      fieldMessage.textContent = termErrorMessage(err, addedKind);
       termInput.focus();
     }
   }
 
   async function removeTerm(id: string, removeButton: HTMLButtonElement): Promise<void> {
-    if (!status || status.status === "malformed" || savingAdd || savingId !== null || replacing) return;
+    if (!status || status.status === "malformed" || mutating()) return;
+    const presetRemoval = id.startsWith("preset:");
     savingId = id;
-    removeButton.disabled = true;
+    syncControls();
     statusLine.hidden = true;
     statusLine.classList.remove("tone-warn");
     try {
@@ -530,20 +644,48 @@ function redactionTermsSection(): HTMLElement {
       applyTerms(next);
       statusLine.hidden = false;
       statusLine.classList.remove("tone-warn");
-      statusLine.textContent = ui.privacy.terms.removed;
+      statusLine.textContent = presetRemoval ? ui.privacy.terms.presetDisabled : ui.privacy.terms.removed;
       termInput.focus();
     } catch (err) {
       savingId = null;
-      if (removeButton.isConnected) {
-        removeButton.disabled = false;
-        removeButton.focus();
-      }
+      syncControls();
+      if (removeButton.isConnected) removeButton.focus();
       statusLine.hidden = false;
       statusLine.classList.add("tone-warn");
       statusLine.textContent = (err as Error).message;
     }
   }
 
+  async function enablePreset(id: RedactionPresetId, enableButton: HTMLButtonElement): Promise<void> {
+    if (!status || status.status === "malformed" || mutating()) return;
+    savingPreset = id;
+    syncControls();
+    statusLine.hidden = true;
+    statusLine.classList.remove("tone-warn");
+    try {
+      const next = await setRedactionPreset(id, true);
+      savingPreset = null;
+      applyTerms(next);
+      statusLine.hidden = false;
+      statusLine.classList.remove("tone-warn");
+      statusLine.textContent = ui.privacy.terms.presetEnabled;
+      const restored = rowNodes
+        .find((node) => node.dataset.ruleId === `preset:${id}`)
+        ?.querySelector<HTMLButtonElement>("button");
+      if (restored) restored.focus();
+      else termInput.focus();
+    } catch (err) {
+      savingPreset = null;
+      syncControls();
+      if (enableButton.isConnected) enableButton.focus();
+      statusLine.hidden = false;
+      statusLine.classList.add("tone-warn");
+      statusLine.textContent = (err as Error).message;
+    }
+  }
+
+  literalKind.addEventListener("click", () => setTermKind("literal"));
+  regexKind.addEventListener("click", () => setTermKind("regex"));
   addButton.addEventListener("click", () => void addTerm());
   termInput.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
@@ -557,6 +699,7 @@ function redactionTermsSection(): HTMLElement {
     closeReplaceConfirm(true);
   });
 
+  setTermKind("literal");
   loading.hidden = false;
   void privacyStatus().then((next) => {
     if (!next) {

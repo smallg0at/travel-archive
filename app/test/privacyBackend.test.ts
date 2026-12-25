@@ -40,8 +40,19 @@ const prv: PrivacyStatus = {
     file: "redaction-terms.json",
     status: "ok",
     warning: null,
-    count: 1,
-    terms: [{ id: "id1", hint: "Yu•••", length: 6 }],
+    count: 6,
+    terms: [
+      { id: "id1", hint: "Yu•••", length: 6, kind: "literal" },
+      { id: "id2", hint: "••••••", length: 12, kind: "regex" },
+      { id: "preset:passport", hint: "Passport number", length: 0, kind: "preset", preset: "passport" },
+    ],
+    presets: [
+      { id: "passport", active: true },
+      { id: "bank_card", active: true },
+      { id: "national_id", active: false },
+      { id: "iban", active: true },
+      { id: "booking_reference", active: true },
+    ],
   },
 };
 
@@ -135,24 +146,47 @@ describe("privacy write wrappers", () => {
     expect(JSON.parse(String(lastCall()[1].body))).toEqual({});
   });
 
-  it("uses exactly one add or remove field for terms and replaces via PUT", async () => {
+  it("uses exactly one add, remove, preset or replace payload for redaction rules", async () => {
     const terms = prv.terms;
     fetchMock.mockResolvedValueOnce(jsonResponse(terms));
     await expect(backend.addRedactionTerm("Yuchen Liu")).resolves.toEqual(terms);
     expect(lastCall()[0]).toMatch(/\/settings\/privacy\/terms$/);
     expect(lastCall()[1].method).toBe("POST");
-    expect(JSON.parse(String(lastCall()[1].body))).toEqual({ add: "Yuchen Liu" });
+    expect(JSON.parse(String(lastCall()[1].body))).toEqual({ add: "Yuchen Liu", kind: "literal" });
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(terms));
+    await expect(backend.addRedactionTerm("^ID\\d+$", "regex")).resolves.toEqual(terms);
+    expect(lastCall()[1].method).toBe("POST");
+    expect(JSON.parse(String(lastCall()[1].body))).toEqual({ add: "^ID\\d+$", kind: "regex" });
 
     fetchMock.mockResolvedValueOnce(jsonResponse(terms));
     await expect(backend.removeRedactionTerm("id1")).resolves.toEqual(terms);
     expect(lastCall()[1].method).toBe("POST");
     expect(JSON.parse(String(lastCall()[1].body))).toEqual({ remove: "id1" });
 
-    fetchMock.mockResolvedValueOnce(jsonResponse({ ...terms, status: "ok", terms: [] }));
+    fetchMock.mockResolvedValueOnce(jsonResponse(terms));
+    await expect(backend.setRedactionPreset("national_id", true)).resolves.toEqual(terms);
+    expect(lastCall()[0]).toMatch(/\/settings\/privacy\/terms$/);
+    expect(lastCall()[1].method).toBe("POST");
+    expect(JSON.parse(String(lastCall()[1].body))).toEqual({ preset: "national_id", enabled: true });
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...terms, terms: [], count: 5 }));
     await expect(backend.replaceRedactionTerms([])).resolves.toMatchObject({ terms: [] });
     expect(lastCall()[0]).toMatch(/\/settings\/privacy\/terms\/replace$/);
     expect(lastCall()[1].method).toBe("PUT");
-    expect(JSON.parse(String(lastCall()[1].body))).toEqual({ terms: [] });
+    expect(JSON.parse(String(lastCall()[1].body))).toEqual({
+      terms: [],
+      patterns: [],
+      disabledPresets: [],
+    });
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(terms));
+    await expect(backend.replaceRedactionTerms(["Name"], ["^ID\\d+$"], ["passport"])).resolves.toEqual(terms);
+    expect(JSON.parse(String(lastCall()[1].body))).toEqual({
+      terms: ["Name"],
+      patterns: ["^ID\\d+$"],
+      disabledPresets: ["passport"],
+    });
   });
 
   it("saves or clears the FFmpeg path through PUT", async () => {
