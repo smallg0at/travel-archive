@@ -363,6 +363,9 @@ real Fluent check SVG instead of a text glyph, and shows the spinner and
 On a written day out, the Trip/Gallery segmented control sits at the right of
 the sticky top bar across from Back, not under the date line; the bar title
 shares that row and shrinks or ellipsizes without overlapping the selector.
+Its bar copy is compact (32px track, 28px segments, 7px/5px radii) so it reads
+as a toolbar control rather than a second header, while an expanded
+pseudo-element keeps a 44px vertical touch area.
 
 ### CSS gotcha, if you add another `hidden`-toggled element
 

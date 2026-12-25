@@ -183,6 +183,23 @@ body.m h1, body.m h2, body.m h3, body.m h4, body.m p { margin: 0; }
 .m .m-bar .m-seg {
   margin: 0 4px 0 auto;
   flex: none;
+  padding: 2px;
+  border-radius: 7px;
+}
+/* The bar copy is compact (32px track) so it does not read as a second header
+   row; the buttons still offer a 44px vertical hit area through ::after. */
+.m .m-bar .m-seg-btn {
+  position: relative;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 5px;
+  font-size: 13px;
+}
+.m .m-bar .m-seg-btn::after {
+  content: "";
+  position: absolute;
+  inset: -8px 0;
 }
 .m .m-seg-btn:not(.is-active):hover { color: var(--fluent-segment-fg); }
 .m .m-seg-btn:focus-visible { outline: 2px solid var(--fluent-focus); outline-offset: 1px; }
