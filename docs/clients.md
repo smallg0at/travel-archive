@@ -327,6 +327,25 @@ survived a force-stop relaunch without prompting, and Forget removed the
 ciphertext from `screen-key.xml` and the next relaunch stayed locked. The
 passphrase itself is never written to localStorage or Preferences.
 
+### Phone control skin
+
+The mobile page keeps its own tabs, stacked pages, safe-area padding and 44px
+touch targets, but its controls use the same Fluent 2 tokens as desktop
+Settings and Generate: solid card surfaces, hairline dividers, 6px control and
+field radii, accent primary buttons with adaptive `--accent-foreground`,
+neutral secondary and danger buttons, WinUI-style TextBox fields, segmented
+tracks for theme/language/trip-gallery/share choices and 40×20 switches with
+real checkbox inputs behind them. The rules live under `body.m` in
+`app/src/mobile/mobile.css`, so the desktop page is unaffected. Photo grids,
+reading typography, the always-dark viewer and map medallions keep their
+existing treatments.
+
+Mobile search results now use the same phone controls and have their own trip
+callback (`onOpenTrip` in `app/src/search.ts`), so tapping a trip result opens
+the trip route instead of looking for desktop-only sidebar pins. Session
+banners and toasts sit above sheets and the viewer, and `Remember on this
+phone` starts off and only persists a passphrase after a successful unlock.
+
 ### CSS gotcha, if you add another `hidden`-toggled element
 
 It is the trap described in `docs/working-style.md` → "Watch for `display: …`

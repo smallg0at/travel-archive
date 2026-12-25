@@ -8,6 +8,7 @@ import { keptStats } from "./cache";
 import { allMonths, autoCacheEnabled, cacheAllNow, setAutoCacheEnabled } from "./offline";
 import { ui } from "../i18n";
 import { openDate } from "./day";
+import { go } from "./router";
 import { openViewer } from "./viewer";
 import { note, pageBar, screen } from "./ui";
 import { isNative } from "./native";
@@ -40,6 +41,7 @@ export function renderSearch(): HTMLElement {
     lazy: true,
     onOpenDay: (date) => openDate(date),
     onOpenPhoto: (photo, siblings) => openViewer(siblings, Math.max(0, siblings.indexOf(photo))),
+    onOpenTrip: (id) => go(`#/trip/${encodeURIComponent(id)}`),
   });
   search.classList.add("m-search-host");
   page.appendChild(search);
@@ -111,7 +113,7 @@ function screenCaptionsGroup(): HTMLElement {
   const actions = el<HTMLDivElement>(`<div class="m-unlock-actions"></div>`);
   const unlock = el<HTMLButtonElement>(`<button type="button" class="m-primary"></button>`);
   unlock.textContent = ui.generate.screensUnlock;
-  const forget = el<HTMLButtonElement>(`<button type="button" class="m-link"></button>`);
+  const forget = el<HTMLButtonElement>(`<button type="button" class="m-secondary"></button>`);
   forget.textContent = ui.generate.screensForget;
   forget.hidden = true;
   actions.append(unlock, forget);
@@ -126,24 +128,26 @@ function screenCaptionsGroup(): HTMLElement {
   // save the cloud API key under the same name.
   const input = el<HTMLInputElement>(`<input type="password" autocomplete="current-password" spellcheck="false" />`);
   input.placeholder = ui.generate.screensPassEnter;
-  const rememberRow = el<HTMLLabelElement>(`<label class="m-remember" hidden></label>`);
-  const remember = el<HTMLInputElement>(`<input type="checkbox" checked />`);
+  const rememberRow = el<HTMLLabelElement>(`<label class="m-remember set-check set-toggle" hidden></label>`);
+  const remember = el<HTMLInputElement>(`<input type="checkbox" />`);
   rememberRow.append(remember, document.createTextNode(` ${ui.generate.screensRememberPhone}`));
   const go = el<HTMLButtonElement>(`<button type="button" class="m-primary"></button>`);
   go.textContent = ui.generate.screensUnlock;
-  const cancel = el<HTMLButtonElement>(`<button type="button" class="m-link"></button>`);
+  const cancel = el<HTMLButtonElement>(`<button type="button" class="m-secondary"></button>`);
   cancel.textContent = ui.common.cancel;
   const result = Object.assign(document.createElement("p"), { className: "m-note" });
-  box.append(input, rememberRow, go, result, cancel);
+  const formActions = el<HTMLDivElement>(`<div class="m-unlock-actions"></div>`);
+  formActions.append(cancel, go);
+  box.append(input, rememberRow, result, formActions);
   section.body.appendChild(box);
 
   const forgetBox = el<HTMLDivElement>(`<div class="m-unlock"></div>`);
   forgetBox.hidden = true;
   const forgetNote = Object.assign(document.createElement("p"), { className: "m-note", textContent: ui.generate.screensForgetConfirm });
   const forgetActions = el<HTMLDivElement>(`<div class="m-unlock-actions"></div>`);
-  const forgetCancel = el<HTMLButtonElement>(`<button type="button" class="m-link"></button>`);
+  const forgetCancel = el<HTMLButtonElement>(`<button type="button" class="m-secondary"></button>`);
   forgetCancel.textContent = ui.common.cancel;
-  const forgetYes = el<HTMLButtonElement>(`<button type="button" class="m-primary"></button>`);
+  const forgetYes = el<HTMLButtonElement>(`<button type="button" class="m-danger"></button>`);
   forgetYes.textContent = ui.generate.screensForgetYes;
   forgetActions.append(forgetCancel, forgetYes);
   forgetBox.append(forgetNote, forgetActions);
@@ -180,9 +184,11 @@ function screenCaptionsGroup(): HTMLElement {
     result.textContent = "";
     result.classList.remove("tone-warn");
     // The checkbox is a promise only a surface with a key store can keep.
+    // Remember starts off every time and only turns on when the reader ticks it.
+    remember.checked = false;
     void screenKeyCanPersist().then((can) => {
       rememberRow.hidden = !can;
-      remember.checked = can;
+      remember.checked = false;
     });
     paint();
     input.focus();
@@ -191,6 +197,7 @@ function screenCaptionsGroup(): HTMLElement {
     asking = false;
     box.hidden = true;
     input.value = "";
+    remember.checked = false;
     result.textContent = "";
     result.classList.remove("tone-warn");
     paint();
@@ -292,11 +299,14 @@ export function renderSettings(): HTMLElement {
       .catch(() => {});
   refreshKept();
 
+  const autoRow = el<HTMLLabelElement>(`<label class="m-setting m-setting-switch set-check set-toggle"></label>`);
   const auto = document.createElement("input");
   auto.type = "checkbox";
   auto.checked = autoCacheEnabled();
   auto.addEventListener("change", () => setAutoCacheEnabled(auto.checked));
-  offline.body.appendChild(row(ui.mobile.autoCache, auto));
+  const autoLabel = Object.assign(document.createElement("span"), { textContent: ui.mobile.autoCache });
+  autoRow.append(auto, autoLabel);
+  offline.body.appendChild(autoRow);
 
   const download = el<HTMLButtonElement>(`<button type="button" class="m-primary"></button>`);
   download.textContent = ui.mobile.cacheNow;

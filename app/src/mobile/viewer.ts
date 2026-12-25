@@ -100,7 +100,7 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
         <textarea class="m-share-custom" rows="2" hidden></textarea>
         <div class="m-share-switches"></div>
         <div class="m-share-actions"></div>
-        <p class="m-share-progress" hidden><span class="m-share-progress-text"></span><button type="button" class="m-share-cancel"></button></p>
+        <p class="m-share-progress" hidden><span class="m-share-progress-text"></span><button type="button" class="m-secondary m-share-cancel"></button></p>
       </section>
     </div>
   `);
@@ -422,7 +422,7 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
     ["place", ui.mobile.cardPlace],
   ];
   for (const [key, label] of switchRows) {
-    const row = el<HTMLLabelElement>(`<label class="m-share-switch"><input type="checkbox" /><span></span></label>`);
+    const row = el<HTMLLabelElement>(`<label class="m-share-switch set-check set-toggle"><input type="checkbox" /><span></span></label>`);
     const input = row.querySelector("input")!;
     input.checked = cardOptions[key];
     row.querySelector("span")!.textContent = label;
@@ -563,11 +563,11 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
     }
   }
 
-  const cardButton = el<HTMLButtonElement>(`<button type="button" class="is-primary"></button>`);
+  const cardButton = el<HTMLButtonElement>(`<button type="button" class="m-primary"></button>`);
   cardButton.textContent = ui.mobile.shareCard;
   cardButton.addEventListener("click", () => void shareCardNow());
   updateCardButton();
-  const originalButton = el<HTMLButtonElement>(`<button type="button"></button>`);
+  const originalButton = el<HTMLButtonElement>(`<button type="button" class="m-secondary"></button>`);
   originalButton.textContent = ui.mobile.shareOriginal;
   originalButton.addEventListener("click", () => void shareOriginalNow());
   shareActions.append(cardButton, originalButton);

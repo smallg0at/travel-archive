@@ -148,6 +148,12 @@ export interface SearchOptions {
    * day, as it did before.
    */
   onOpenPhoto?: (photo: PhotoRecord, siblings: PhotoRecord[]) => void;
+  /**
+   * Opens a trip result. The desktop's trip rows are pins in `#month-nav`,
+   * which the phone does not have; a host with its own trip route supplies
+   * this and gets the trip id directly instead of a dead nav lookup.
+   */
+  onOpenTrip?: (id: string) => void;
 }
 
 /** The search box and its results, ready to be placed wherever the caller wants them. */
@@ -246,6 +252,10 @@ export function mountSearch(opts: SearchOptions): HTMLElement {
       const row = el<HTMLButtonElement>(`<button type="button" class="search-trip"></button>`);
       row.textContent = `${name} · ${from} – ${to}`;
       row.addEventListener("click", () => {
+        if (opts.onOpenTrip) {
+          opts.onOpenTrip(id);
+          return;
+        }
         document.querySelector<HTMLElement>(`#month-nav .month-link[data-pin-kind="trip"][data-pin-id="${CSS.escape(id)}"]`)?.click();
       });
       frag.appendChild(row);
