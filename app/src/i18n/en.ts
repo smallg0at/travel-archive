@@ -1029,7 +1029,7 @@ export const en = {
     cacheMonths: (kept: number, total: number) => `${num(kept)} of ${num(total)} months kept`,
     cacheBytes: (mb: string) => `${mb} MB`,
     cacheNow: "Download all months now",
-    cacheAllDone: "All months cached ✓",
+    cacheAllDone: "All months cached",
     caching: (done: number, total: number) => `Caching months ${num(done)}/${num(total)}`,
     cachedDone: (n: number) => `Available offline: ${count(n, "month", "months")}`,
     cachedStopped: "Stopped, progress saved",

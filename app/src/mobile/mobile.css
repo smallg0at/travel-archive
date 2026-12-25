@@ -121,6 +121,7 @@ body.m h1, body.m h2, body.m h3, body.m h4, body.m p { margin: 0; }
 }
 .m .m-bar.is-titled { border-bottom-color: var(--fluent-divider); }
 .m .m-bar-titles {
+  flex: 1 1 auto;
   min-width: 0;
   opacity: 0;
   transform: translateY(4px);
@@ -175,6 +176,13 @@ body.m h1, body.m h2, body.m h3, body.m h4, body.m p { margin: 0; }
   color: var(--fluent-segment-muted);
   background: transparent;
   transition: background-color .12s, color .12s;
+}
+/* In the top bar (a day out, day.ts) the selector sits at the top-right,
+   across from Back. The titles beside it shrink and ellipsis instead of
+   pushing it out or sliding under it, whether or not they have faded in. */
+.m .m-bar .m-seg {
+  margin: 0 4px 0 auto;
+  flex: none;
 }
 .m .m-seg-btn:not(.is-active):hover { color: var(--fluent-segment-fg); }
 .m .m-seg-btn:focus-visible { outline: 2px solid var(--fluent-focus); outline-offset: 1px; }
@@ -1009,6 +1017,8 @@ body.m .m-map.is-expanded .m-map-expand { display: none; }
   align-items: center;
   padding: 3px 9px;
   border: 1px solid transparent;
+  /* The status badge is the compact capsule the Settings row asked for; the
+     share-sheet chips use the standard 6px control radius instead. */
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
@@ -1093,6 +1103,9 @@ body.m .m-map.is-expanded .m-map-expand { display: none; }
 }
 .m .m-settings-group > .m-primary, .m .m-settings-group > .m-secondary { width: 100%; margin: 2px 0 12px; }
 .m .m-offline-cache[disabled] { opacity: .62; }
+/* The completed cache state carries the Fluent check before its label
+   (more.ts); the button itself is the inline-flex control above. */
+.m .m-offline-cache svg { width: 16px; height: 16px; flex: none; }
 .m .m-device-photos .m-primary { width: 100%; margin-top: 10px; }
 .m .m-device-photos .m-note { margin-top: 10px; }
 .m .m-settings-group .m-note { padding: 0 0 12px; font-size: 13px; }
@@ -1554,8 +1567,10 @@ body.m {
   box-shadow: none;
 }
 .m .m-share-custom[hidden] { display: none; }
-/* The card text layers are compact selectable pills, so the preview and the
-   primary Share action both fit without a wall of switches. */
+/* The card text layers are compact selectable controls at the standard 6px
+   radius, so the preview and the primary Share action both fit without a
+   wall of switches. The check is the Fluent icon in the label (viewer.ts),
+   held at opacity 0 until checked so the chip does not change width. */
 .m .m-share-chip {
   position: relative;
   display: flex;
@@ -1565,7 +1580,7 @@ body.m {
   padding: 0 8px;
   border: 1px solid var(--fluent-control-border);
   border-top-color: var(--fluent-control-border-top);
-  border-radius: 999px;
+  border-radius: 6px;
   background: var(--fluent-control-bg);
   color: var(--fluent-segment-muted);
   font-size: 13px;
@@ -1585,8 +1600,8 @@ body.m {
 }
 .m .m-share-chip input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .m .m-share-chip > span { display: inline-flex; align-items: center; gap: 4px; }
-.m .m-share-chip > span::before { content: "✓"; font-size: 12px; line-height: 1; opacity: 0; }
-.m .m-share-chip:has(input:checked) > span::before { opacity: 1; }
+.m .m-share-chip svg { width: 16px; height: 16px; flex: none; opacity: 0; }
+.m .m-share-chip:has(input:checked) svg { opacity: 1; }
 .m .m-share-actions { display: flex; flex-direction: column; gap: 10px; }
 .m .m-share-actions button { width: 100%; }
 .m .m-share-actions button:active { transform: scale(.985); }

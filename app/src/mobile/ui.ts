@@ -188,6 +188,7 @@ export const ICONS = {
   share: icon("share", 0),
   download: icon("download", 0),
   hd: icon("hd", 0),
+  check: icon("check", 0),
 };
 
 /**

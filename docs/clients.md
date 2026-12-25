@@ -354,11 +354,15 @@ density, Trip/Gallery, share card styles and caption sources, and the Generate
 tab strip. On the phone, screenshot descriptions show a compact Locked or
 Unlocked pill in the summary row, with the readable count on its own line when
 unlocked. The offline card demotes its full-width action to a disabled
-`All months cached ✓` secondary button only when `kept >= total`, keeping the
-accent primary button for missing months. The share sheet keeps its primary
-and secondary actions in a fixed footer, uses three single-row toggle chips
-for Caption, Date and Place, and shows the spinner and `Rendering preview…`
-inside the preview frame while the card bitmap loads.
+`All months cached` secondary button with a Fluent check icon only when
+`kept >= total`, keeping the accent primary button for missing months. The
+share sheet keeps its primary and secondary actions in a fixed footer, uses
+three single-row 6px-radius toggle chips for Caption, Date and Place with a
+real Fluent check SVG instead of a text glyph, and shows the spinner and
+`Rendering preview…` inside the preview frame while the card bitmap loads.
+On a written day out, the Trip/Gallery segmented control sits at the right of
+the sticky top bar across from Back, not under the date line; the bar title
+shares that row and shrinks or ellipsizes without overlapping the selector.
 
 ### CSS gotcha, if you add another `hidden`-toggled element
 

@@ -11,7 +11,7 @@ import { openDate } from "./day";
 import { go } from "./router";
 import { openViewer } from "./viewer";
 import { cacheButtonState } from "./cacheButton";
-import { note, pageBar, screen } from "./ui";
+import { ICONS, note, pageBar, screen } from "./ui";
 import { isNative } from "./native";
 import { allowDevicePhotos, deviceLibrarySize, deviceStatus } from "./devicePhotos";
 import {
@@ -311,7 +311,12 @@ export function renderSettings(): HTMLElement {
     download.classList.toggle("m-primary", !state.secondary);
     download.classList.toggle("m-secondary", state.secondary);
     download.disabled = state.disabled;
-    download.textContent = state.complete ? ui.mobile.cacheAllDone : ui.mobile.cacheNow;
+    if (state.complete) {
+      download.innerHTML = ICONS.check;
+      download.appendChild(document.createTextNode(ui.mobile.cacheAllDone));
+    } else {
+      download.textContent = ui.mobile.cacheNow;
+    }
   };
   const refreshKept = () =>
     keptStats()

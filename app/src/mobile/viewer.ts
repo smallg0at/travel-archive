@@ -427,10 +427,10 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
     ["place", ui.mobile.cardPlace],
   ];
   for (const [key, label] of switchRows) {
-    const row = el<HTMLLabelElement>(`<label class="m-share-chip"><input type="checkbox" /><span></span></label>`);
+    const row = el<HTMLLabelElement>(`<label class="m-share-chip"><input type="checkbox" /><span>${ICONS.check}<span class="m-share-chip-text"></span></span></label>`);
     const input = row.querySelector("input")!;
     input.checked = cardOptions[key];
-    row.querySelector("span")!.textContent = label;
+    row.querySelector(".m-share-chip-text")!.textContent = label;
     input.addEventListener("change", () => {
       cardOptions[key] = input.checked;
       saveCardOptions(cardOptions);

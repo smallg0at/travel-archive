@@ -285,7 +285,7 @@ async function fill(page: HTMLElement, date: string, stop: string | undefined, f
       });
       modes.appendChild(button);
     }
-    page.querySelector(".m-page-head")!.appendChild(modes);
+    page.querySelector(".m-bar")!.appendChild(modes);
   }
 
   function drawBody(): void {
