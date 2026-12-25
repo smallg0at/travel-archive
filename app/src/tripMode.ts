@@ -37,7 +37,7 @@ import { SUMMARY_MIN_PHOTOS } from "@travel-archive/shared";
 import { fmtDateTime, num, ui } from "./i18n";
 import { claimRefresh, etaText, jobLabel } from "./activity";
 import { createEtaTracker, estimateEta, recordEtaSample } from "./jobEta";
-import { mountTripSuggestions } from "./tripSuggestions";
+import { mountTripSuggestions, type TripSuggestionsController } from "./tripSuggestions";
 import { localOptions, providerName } from "./providerChoice";
 
 /**
@@ -167,6 +167,7 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
   onFinished = refresh;
   const sourceId = activeLocalSourceId();
   const localMode = sourceId !== null;
+  let activeMode = "trip";
 
   const panel = el<HTMLElement>(`
     <section class="job-panel">
@@ -335,6 +336,7 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
   if (estimateTrip) estimateTrip.hidden = !localMode;
   const suggestions = panel.querySelector<HTMLElement>(".trip-suggestions");
   if (suggestions) suggestions.hidden = localMode;
+  let suggestionsController: TripSuggestionsController | null = null;
 
   for (const form of panel.querySelectorAll<HTMLFormElement>(".job-form")) {
     // Day summaries picks a month from a list, not a date range, so it has no
@@ -363,9 +365,11 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
       });
       tab.classList.add("active");
       tab.setAttribute("aria-selected", "true");
+      activeMode = tab.dataset.mode ?? "trip";
       panel.querySelectorAll<HTMLFormElement>(".job-form").forEach((f) => {
-        f.hidden = f.dataset.mode !== tab.dataset.mode;
+        f.hidden = f.dataset.mode !== activeMode;
       });
+      suggestionsController?.sync();
     });
   });
 
@@ -416,7 +420,9 @@ export function renderJobPanel(refresh: Refresh): HTMLElement {
   });
   paintDocuments();
   if (!localMode) {
-    mountTripSuggestions(panel.querySelector<HTMLElement>(".trip-suggestions")!, {
+    suggestionsController = mountTripSuggestions(panel.querySelector<HTMLElement>(".trip-suggestions")!, {
+      activeTab: () => activeMode,
+      localMode: () => localMode,
       fill: (from, to, name) => {
         tripForm.querySelector<HTMLInputElement>('input[name="from"]')!.value = from;
         tripForm.querySelector<HTMLInputElement>('input[name="to"]')!.value = to;

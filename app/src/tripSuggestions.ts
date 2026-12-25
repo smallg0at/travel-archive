@@ -2,6 +2,7 @@ import { defineTrip, dismissTripSuggestion, tripSuggestions, type TripSuggestion
 import { contentLanguage } from "./contentLang";
 import { el } from "./photoUi";
 import { fmtDate, num, ui } from "./i18n";
+import { shouldShowTripSuggestions, type TripSuggestionPhase } from "./tripSuggestionVisibility";
 
 /**
  * Trips the server found, listed under the trip form, each one click from
@@ -37,17 +38,35 @@ export interface SuggestionHooks {
   fill: (startDate: string, endDate: string, name: string) => void;
   /** The album changed: a trip now exists. */
   refresh: () => void;
+  /** Current top-level Generate tab; defaults to Trip. */
+  activeTab?: () => string | undefined;
+  /** Local sources do not offer candidate trips. */
+  localMode?: () => boolean;
 }
 
-export function mountTripSuggestions(box: HTMLElement, hooks: SuggestionHooks): void {
+export interface TripSuggestionsController {
+  /** Re-evaluate visibility after something outside this list changes (tab, mode). */
+  sync: () => void;
+}
+
+export function mountTripSuggestions(box: HTMLElement, hooks: SuggestionHooks): TripSuggestionsController {
   let showAll = false;
+  let phase: TripSuggestionPhase = { status: "loading" };
+
+  const sync = (): void => {
+    const activeTab = hooks.activeTab?.() ?? "trip";
+    const localMode = hooks.localMode?.() ?? false;
+    box.hidden = !shouldShowTripSuggestions(activeTab, localMode, phase);
+  };
 
   const render = (list: TripSuggestion[]) => {
     if (!list.length) {
-      box.hidden = true;
+      phase = { status: "empty" };
+      box.replaceChildren();
+      sync();
       return;
     }
-    box.hidden = false;
+    phase = { status: "ready", count: list.length };
     const head = el<HTMLElement>(`<div class="sug-head"><strong></strong><span class="sug-lead"></span></div>`);
     head.querySelector("strong")!.textContent = ui.generate.suggest.title(list.length);
     head.querySelector(".sug-lead")!.textContent = ui.generate.suggest.lead;
@@ -62,6 +81,7 @@ export function mountTripSuggestions(box: HTMLElement, hooks: SuggestionHooks): 
       });
       box.appendChild(more);
     }
+    sync();
   };
 
   const row = (s: TripSuggestion, list: TripSuggestion[]) => {
@@ -149,13 +169,16 @@ export function mountTripSuggestions(box: HTMLElement, hooks: SuggestionHooks): 
     return item;
   };
 
-  box.hidden = false;
   box.textContent = ui.generate.suggest.loading;
+  sync();
   void tripSuggestions().then((list) => {
     if (!list) {
-      box.hidden = true;
+      phase = { status: "failed" };
+      box.replaceChildren();
+      sync();
       return;
     }
     render(list);
   });
+  return { sync };
 }
