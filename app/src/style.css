@@ -7033,3 +7033,175 @@ select option {
     gap: 10px;
   }
 }
+
+/* --- Privacy settings, Archive local rendering ------------------------- */
+
+.set-layout .set-progress.tone-warn,
+.set-progress.tone-warn { color: var(--fluent-warn-fg); }
+
+.set-box-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.set-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--accent);
+  text-align: left;
+  cursor: pointer;
+}
+.set-link:hover { text-decoration: underline; }
+.set-link:focus-visible {
+  outline: 2px solid var(--fluent-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.set-layout .set-card[data-list] > .set-row.set-reading-detail {
+  border-top: 0;
+  min-height: 0;
+  padding: 0 14px 10px;
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.set-layout .set-card[data-list] > .set-row.set-reading-detail > span {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.set-layout .set-row .set-reading-actions {
+  padding: 0;
+  margin-left: auto;
+}
+.set-layout .set-card[data-list] > .set-row.set-reading-change {
+  border-top: 0;
+  min-height: 0;
+  padding: 0 14px 12px;
+  justify-content: flex-start;
+}
+.set-layout .set-card[data-list] > .set-row.set-reading-detail[hidden],
+.set-layout .set-card[data-list] > .set-row.set-reading-change[hidden] { display: none; }
+
+.set-layout .set-card[data-list] > .set-check.set-app-row {
+  align-items: flex-start;
+  justify-content: space-between;
+  min-width: 0;
+}
+.set-check.set-toggle.set-app-row input[type="checkbox"] { margin-top: 2px; }
+.set-app-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.set-app-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.set-app-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.set-app-count {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.set-app-sub {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.set-layout .set-card[data-list] > .set-term-add {
+  padding: 14px 14px 12px;
+}
+.set-term-add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.set-term-add .set-scan-field { max-width: 520px; }
+.set-term-add .set-term-input { width: 100%; max-width: 520px; }
+.set-term-add .set-actions { padding: 0; }
+.set-term-add .set-progress { margin: 0; }
+.set-layout .set-term-row > .set-term-hint {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.set-term-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+.set-term-meta .set-btn { margin-left: 0; }
+
+.set-layout .set-card[data-list] > .set-check.set-shared-toggle {
+  align-items: flex-start;
+  justify-content: space-between;
+  min-width: 0;
+}
+.set-check.set-toggle.set-shared-toggle input[type="checkbox"] { margin-top: 2px; }
+.set-check.set-toggle.set-shared-toggle > span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  padding-top: 0;
+}
+.set-toggle-label {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.set-toggle-help {
+  display: block;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.set-toggle-help[hidden] { display: none; }
+
+.set-render-path {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+}
+.set-render-path .set-scan-field { max-width: 520px; }
+.set-render-path .set-render-input { width: 100%; }
+.set-render-path .set-note { margin: 0; }
+.set-render-path .set-actions { padding: 2px 0 0; }
+
+.set-apps-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 4px;
+  min-width: 0;
+}
+.set-apps-filter[hidden],
+.set-layout .set-card[data-list] > .set-check.set-app-row[hidden],
+.set-apps-more[hidden] { display: none; }
+.set-apps-filter .set-scan-field { max-width: 360px; }
+.set-apps-count { margin: 0; }
+.set-apps-more { padding: 0; margin: 0; }

@@ -73,7 +73,7 @@ export function localPhotoRecord(
     notable: false,
     quality: null,
     visibility: null,
-    screenshot: !snapshot.video && isScreenshot(snapshot.fileName) ? screenshotPolicyFor(snapshot.fileName, allowlist) : null,
+    screenshot: !snapshot.video && isScreenshot(snapshot.fileName) ? screenshotPolicyFor(snapshot.fileName) : null,
     sensitive: null,
     inheritedFrom: null,
   };

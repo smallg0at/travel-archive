@@ -26,6 +26,8 @@ import { jobRoutes } from "./server/routes/jobs.js";
 import { localSourceRoutes } from "./server/routes/localSources.js";
 import { tripRoutes } from "./server/routes/trips.js";
 import { contentRoutes } from "./server/routes/content.js";
+import { privacyRoutes } from "./server/routes/privacy.js";
+import { renderRoutes } from "./server/routes/render.js";
 import { handOver, type RestartHost } from "./server/restart.js";
 import { archiveAlreadyExists, checkBatchesAfter, startBackgroundWork } from "./server/background.js";
 
@@ -333,6 +335,8 @@ const routeContext: RouteContext = {
 const routes: Route[] = [
   ...systemRoutes(routeContext),
   ...settingsRoutes(routeContext),
+  ...privacyRoutes(routeContext),
+  ...renderRoutes(routeContext),
   ...localSourceRoutes(routeContext),
   ...archiveRoutes(routeContext),
   ...syncRoutes(routeContext),

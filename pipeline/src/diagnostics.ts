@@ -4,6 +4,9 @@ import { env } from "./env.js";
 import { archiveHome, moduleFile } from "./paths.js";
 import { gazetteerStats } from "./geocodeOffline.js";
 import { loadScreenshotAllowlist } from "./screenshots.js";
+import { observedScreenshotApps, screenshotPolicySummary } from "./screenshotPolicy.js";
+import { redactionTermsStatus } from "./redactionTerms.js";
+import { privacyPolicySnapshot } from "./privacyPolicy.js";
 import { renderCapability } from "./localThumb.js";
 import { runningPorts } from "./remoteAccess.js";
 import { servesThisApp } from "./staticApp.js";
@@ -47,6 +50,17 @@ export interface Diagnostics {
     ffmpegBesideCode: boolean;
   };
   render: { images: boolean; heif: boolean; ffmpeg: string | null };
+  privacy: {
+    allowlist: {
+      source: "baseline" | "baseline-plus-overlay" | "overlay-malformed";
+      baselineCount: number;
+      includeCount: number;
+      excludeCount: number;
+      observedApps: number;
+    };
+    terms: { status: "ok" | "missing" | "malformed"; count: number };
+    policy: { source: "defaults" | "file"; revision: number; warning: string | null };
+  };
 }
 
 async function buildInfo(): Promise<BuildInfo | null> {
@@ -58,10 +72,13 @@ async function buildInfo(): Promise<BuildInfo | null> {
 }
 
 export async function diagnostics(): Promise<Diagnostics> {
-  const [build, gazetteer, allowlist, render, pageServed] = await Promise.all([
+  const [build, gazetteer, allowlistCount, observed, terms, policy, render, pageServed] = await Promise.all([
     buildInfo(),
     gazetteerStats().catch((error: Error) => ({ error: error.message })),
     loadScreenshotAllowlist(),
+    observedScreenshotApps(),
+    redactionTermsStatus(),
+    privacyPolicySnapshot(),
     renderCapability(),
     // Asked, not assumed: when the desktop shell is running it serves the page
     // itself, and this server's own `appServer` is null even though a phone can
@@ -86,12 +103,21 @@ export async function diagnostics(): Promise<Diagnostics> {
     },
     payload: {
       gazetteer,
-      screenshotAllowlist: allowlist.length,
+      screenshotAllowlist: allowlistCount.length,
       pageServed,
       // A packaged install carries ffmpeg only if someone bundled it; finding
       // one on PATH is this machine's luck, not the payload's property.
       ffmpegBesideCode: existsSync(moduleFile(process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg")),
     },
     render,
+    privacy: {
+      allowlist: { ...screenshotPolicySummary(), observedApps: observed.apps.length },
+      terms: { status: terms.status, count: terms.count },
+      policy: {
+        source: policy.configured ? "file" : "defaults",
+        revision: policy.revision,
+        warning: policy.warning,
+      },
+    },
   };
 }

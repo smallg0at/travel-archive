@@ -9,6 +9,8 @@ import { parseLocalPhotoId } from "../../localMedia.js";
 import { json, readJsonBody, refuseIfBusy, type Route } from "../http.js";
 import * as jobs from "../jobs.js";
 import { beginWarm, clearCache, fetchAndCache, type ThumbSize } from "../media.js";
+import { privacyPolicySnapshot } from "../../privacyPolicy.js";
+import { isWithheldPhotoId } from "../../remoteArchiveView.js";
 import type { RouteContext } from "./context.js";
 
 /** The routes, in the order they were written; the dispatcher keeps looking after a method mismatch. */
@@ -127,7 +129,7 @@ export const syncRoutes = (ctx: RouteContext): Route[] => [
       const cap = remote ? 200 : 20000;
       const ids = Array.isArray(body.ids) ? body.ids.slice(0, cap) : [];
       const localIds = ids.filter((id) => parseLocalPhotoId(id).kind !== "not-local");
-      const graphIds = ids.filter((id) => parseLocalPhotoId(id).kind === "not-local");
+      let graphIds = ids.filter((id) => parseLocalPhotoId(id).kind === "not-local");
       if (localIds.length > 0 && graphIds.length === 0) {
         return json(res, 202, {
           requested: 0,
@@ -135,6 +137,15 @@ export const syncRoutes = (ctx: RouteContext): Route[] => [
           warming: 0,
           ignoredLocal: localIds.length,
         });
+      }
+      if (remote && graphIds.length > 0) {
+        const policy = await privacyPolicySnapshot();
+        if (!policy.policy.showWithheldScreenshots) {
+          const allowed = await Promise.all(
+            graphIds.map(async (id) => !(await isWithheldPhotoId(id, policy.policy, policy.revision))),
+          );
+          graphIds = graphIds.filter((_, i) => allowed[i]);
+        }
       }
       if (remote && !ctx.thumbLimiter.take(req.socket.remoteAddress ?? "unknown")) {
         res.setHeader("Retry-After", "1");
@@ -158,9 +169,18 @@ export const syncRoutes = (ctx: RouteContext): Route[] => [
       const body = await readJsonBody<{ size?: string; ids?: string[] }>(req);
       const size = body.size === "medium" ? "medium" : "large";
       const requestedIds = Array.isArray(body.ids) ? body.ids.slice(0, 5000) : [];
-      const ids = ctx.access.isLocal(req)
+      let ids = ctx.access.isLocal(req)
         ? requestedIds
         : requestedIds.filter((id) => parseLocalPhotoId(id).kind === "not-local");
+      if (!ctx.access.isLocal(req) && ids.length > 0) {
+        const policy = await privacyPolicySnapshot();
+        if (!policy.policy.showWithheldScreenshots) {
+          const visible = await Promise.all(
+            ids.map(async (id) => !(await isWithheldPhotoId(id, policy.policy, policy.revision))),
+          );
+          ids = ids.filter((_, i) => visible[i]);
+        }
+      }
       const sizes: Record<string, number> = {};
       await Promise.all(
         ids.map(async (id) => {

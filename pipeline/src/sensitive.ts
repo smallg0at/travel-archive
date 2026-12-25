@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { homeFile } from "./paths.js";
+import { loadTermsForMatching, loadTermsForMatchingSync } from "./redactionTerms.js";
 import type { PhotoRecord, SensitiveFlag, SensitiveKind } from "@travel-archive/shared";
 
 /**
@@ -26,8 +26,6 @@ import type { PhotoRecord, SensitiveFlag, SensitiveKind } from "@travel-archive/
  * what it is. Formats that are self-identifying (email addresses, IBANs,
  * Luhn-valid card numbers, Chinese national IDs) need no such corroboration.
  */
-
-const TERMS_FILE = homeFile("redaction-terms.json");
 
 /** How far from a matched number a corroborating keyword may sit. */
 const CONTEXT_WINDOW = 48;
@@ -136,24 +134,11 @@ const NOTICE_ONLY: Pattern[] = [
   },
 ];
 
-interface TermsFile {
-  terms?: string[];
+export async function loadRedactionTerms(): Promise<string[]> {
+  return loadTermsForMatching();
 }
 
-/**
- * Literal strings the user considers identifying — their own name above all,
- * which no pattern can find generically. Missing or unreadable file yields an
- * empty list: this augments the patterns, so failing open here costs some
- * name matches rather than breaking detection outright.
- */
-export async function loadRedactionTerms(): Promise<string[]> {
-  try {
-    const parsed = JSON.parse(await readFile(TERMS_FILE, "utf-8")) as TermsFile;
-    return (parsed.terms ?? []).map((t) => t.trim()).filter((t) => t.length >= 3);
-  } catch {
-    return [];
-  }
-}
+export { loadTermsForMatchingSync as loadRedactionTermsSync };
 
 function hasContextNear(text: string, index: number, length: number, context: RegExp): boolean {
   const window = text.slice(Math.max(0, index - CONTEXT_WINDOW), index + length + CONTEXT_WINDOW);

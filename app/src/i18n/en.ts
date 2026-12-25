@@ -327,6 +327,174 @@ export const en = {
     existingFailed: "The sync failed",
     starting: "Starting",
   },
+  privacy: {
+    loading: "Loading",
+    unavailable: "Unavailable. Update the archive server.",
+    screens: {
+      onDevice: "On this device",
+      locked: "Locked",
+      unlocked: "Unlocked",
+      loading: "Loading",
+      unavailable: "Not available on this connection",
+      passphraseChanged: "Passphrase changed",
+      changedExplanation:
+        "The passphrase saved here no longer opens the descriptions. The passphrase was changed on another device.",
+      changedCardHelp:
+        "Enter the new passphrase to read the descriptions here. The saved copy on this device is replaced only after it opens them.",
+      changedFormHelp:
+        "Enter the passphrase set on the computer that writes descriptions. The copy saved on this device is replaced only after it opens them.",
+      readOnlyPhone:
+        "This phone cannot change the passphrase for the archive. Use the computer that writes descriptions to change it.",
+      readOnlyOther:
+        "This device can read descriptions but cannot change the passphrase for the archive. To change it, use the computer that writes descriptions. Here you can enter the new passphrase or forget it.",
+      count: (n: number) =>
+        n === 0
+          ? "0 descriptions readable here"
+          : n === 1
+            ? "1 description readable here"
+            : `${num(n)} descriptions readable here`,
+      readNote:
+        "Descriptions are encrypted before upload. A device needs the passphrase to open them.",
+      unlock: "Unlock",
+      forgetOnDevice: "Forget on this device",
+      forgetConfirm:
+        "The device will ask for the passphrase again. The descriptions and the key on the server are not changed.",
+      changeLink: "Change passphrase in Describing new screenshots",
+      enterNewPassphrase: "Enter new passphrase",
+      opening: "Unlocking",
+      passphraseLabel: "Passphrase",
+    },
+    describing: {
+      title: "Describing new screenshots",
+      thisComputer: "This computer",
+      readiness: {
+        loading: "Loading",
+        unavailable: "Unavailable",
+        ready: "Ready to describe",
+        noLocalService: "No local service yet",
+        setPassphrase: "Set a passphrase",
+        deviceOnly: "Stored on this device only",
+        cannotStore: "Cannot store a passphrase",
+      },
+      passphraseRow: "Passphrase for new descriptions",
+      passphraseValue: {
+        loading: "Loading",
+        unavailable: "Unavailable",
+        saved: "Saved on this computer",
+        deviceOnly: "On this device only",
+        notSet: "Not set",
+        notAvailable: "Not available on this system",
+      },
+      setPassphrase: "Set passphrase",
+      adoptPassphrase: "Use this device's passphrase",
+      changePassphrase: "Change passphrase",
+      changeTitle: "Change passphrase",
+      setTitle: "Set passphrase",
+      newPassphrase: "New passphrase",
+      repeatPassphrase: "Repeat passphrase",
+      changeWarning:
+        "Changing the passphrase re-encrypts all descriptions. Other devices that saved the old passphrase will ask for the new one. If you lose the new passphrase, screenshots must be described again.",
+      cardHelp:
+        "New descriptions are sealed on this computer with this passphrase before they are uploaded. The passphrase is shared with the device reading side above.",
+      serviceNote: "Runs locally on this computer so screenshots never leave it.",
+    },
+    apps: {
+      title: "Screenshots allowed to be described",
+      intro:
+        "Choose which apps' screenshots may be sent to an AI service for captioning. Other screenshots stay in the album and can only be described locally.",
+      filterLabel: "Filter apps",
+      filterPlaceholder: "Package name",
+      showing: (shown: number, total: number) => `Showing ${num(shown)} of ${num(total)} apps.`,
+      showAll: (total: number) => `Show all ${num(total)} apps`,
+      showFewer: "Show fewer",
+      noMatch: "No observed app matches that filter.",
+      shipped: "Shipped default",
+      included: "Added by you",
+      excluded: "Turned off by you",
+      notApproved: "Not approved",
+      blocked: "Blocked by your custom rule",
+      footer:
+        "Shipped and personal rules are combined. App updates can add apps, but will not undo a choice you made here.",
+      unlabelled: (n: number) =>
+        n === 1
+          ? "1 screenshot has no app name and is always kept out."
+          : `${num(n)} screenshots have no app name and are always kept out.`,
+      saved: "Saved. Applies to the next caption pass. Existing captions are not removed.",
+      savedNextPass: "Saved. Applies to the next caption pass.",
+      savedOff: "Saved. Future caption passes will skip its screenshots. Existing captions are not removed.",
+      empty: "No screenshots with an app name were found yet. Run a scan first.",
+      malformed:
+        "Could not read your app rules, so the shipped list is in use. Fix the file by hand, or replace it with a fresh list here.",
+      replace: "Replace app rules",
+      replaceConfirm:
+        "Replace your app rules with the shipped list? Your personal on and off choices will be cleared.",
+      replaced: "Saved. The shipped list is in use.",
+    },
+    terms: {
+      title: "Redaction terms",
+      intro:
+        "Literal words that should keep a photo out of day summaries: your name, another name you travel under, or any other identifying phrase. Matching ignores capitals. Entries need at least 3 characters. Stored only on this computer and never returned in full.",
+      addLabel: "Add a term",
+      addButton: "Add term",
+      remove: "Remove",
+      characters: (n: number) => (n === 1 ? "1 character" : `${num(n)} characters`),
+      applyNote:
+        "Changes apply when redaction next runs. Existing transcripts are not re-checked automatically.",
+      saved: "Saved. Run redaction to apply the new term to existing transcripts.",
+      removed: "Removed. Run redaction again to update existing transcripts.",
+      short: "Use at least 3 characters.",
+      long: "Use at most 120 characters.",
+      duplicate: "That term is already listed.",
+      malformed:
+        "redaction-terms.json could not be read. No terms are active from that file. Fix it by hand, or replace it with a new list.",
+      replace: "Replace file",
+      replaceConfirm:
+        "Replace the unreadable file with a new empty list? Existing contents will be discarded.",
+      replaced: "Saved. You can add terms now.",
+    },
+    shared: {
+      title: "Shared readers",
+      intro:
+        "These rules apply to people who open the archive with the shared password on another device. They do not change what you see here.",
+      showLabel: "Show withheld screenshots to shared readers",
+      showHelp:
+        "Withheld means screenshots kept out of AI captioning and photos flagged as sensitive. When off, shared readers cannot open them: they disappear from months, the viewer, search and thumbnails.",
+      showOffSaved:
+        "Saved. Withheld screenshots are hidden from new shared requests. Images already opened cannot be recalled.",
+      stripLabel: "Remove derived text from shared readers",
+      stripHelp:
+        "Removes OCR transcripts, masked match excerpts and local folder paths for withheld screenshots. Turn off only if everyone with the shared password should see that text.",
+      stripConfirm:
+        "Shared readers will receive OCR transcripts, masked match excerpts and local folder paths for withheld screenshots.",
+      allowDerived: "Allow derived text",
+      stripDisabledHelp: "Not needed while withheld screenshots are hidden",
+      policyNote: "These rules are enforced by this server and are not saved to OneDrive.",
+      policySaved: "Saved. Applies to new requests. Reload a shared reader to update it.",
+      remoteOffNote: "Remote access is off. These rules will apply when it is turned on in Access.",
+      remoteUngated:
+        "Remote access is on without a shared password. Set one in Access so these rules apply to shared readers.",
+    },
+    render: {
+      title: "Local rendering",
+      intro: "Previews made on this computer when OneDrive does not supply a thumbnail.",
+      images: "Images",
+      heif: "HEIC and HEIF",
+      ffmpeg: "FFmpeg",
+      available: "Available",
+      unavailable: "Unavailable",
+      notFound: "Not found",
+      pathLabel: "FFmpeg path",
+      pathPlaceholder: "ffmpeg",
+      pathHelp: "Leave empty to use ffmpeg from PATH.",
+      savePath: "Save path",
+      clear: "Clear",
+      note: "Video posters and DNG previews need FFmpeg. Other previews keep working without it.",
+      savedFound: "Saved. FFmpeg was found. Video and DNG previews are available.",
+      savedBad:
+        "Saved, but nothing at that path answered as FFmpeg. Video and DNG previews are unavailable.",
+    },
+  },
+
   settings: {
     loading: "Loading settings",
     syncState: {
@@ -530,6 +698,7 @@ export const en = {
       sync: "OneDrive",
       generate: "Generation",
       access: "Access",
+      privacy: "Privacy",
       app: "App",
     },
     notices: "Licences",

@@ -98,6 +98,12 @@ export interface Health {
    * this existed, so it stays optional like `lastFinished`.
    */
   render?: RenderCapability;
+  /**
+   * Non-secret cache key for server privacy rules. Remote thumbnail URLs carry
+   * this revision so a policy save is fetched rather than served from a stale
+   * immutable browser entry. Optional on older servers.
+   */
+  privacy?: { revision: number };
 }
 
 /** The same shape `/health` reports; declared here rather than imported from
@@ -131,8 +137,26 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
   const payload = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((payload as { error?: string }).error ?? `${res.status} ${res.statusText}`);
+  if (!res.ok) throw requestError(res, payload);
   return payload as T;
+}
+
+async function put<T>(path: string, body: unknown): Promise<T> {
+  const res = await apiFetch(path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) throw requestError(res, payload);
+  return payload as T;
+}
+
+function requestError(res: Response, payload: unknown): Error {
+  const body = (payload ?? {}) as { error?: string; code?: string };
+  const error = new Error(body.error ?? `${res.status} ${res.statusText}`) as Error & { code?: string };
+  if (typeof body.code === "string") error.code = body.code;
+  return error;
 }
 
 /**
@@ -281,7 +305,11 @@ export type HealthResult = { ok: true; health: Health } | { ok: false; failure: 
 export async function healthResult(): Promise<HealthResult> {
   try {
     const res = await apiFetch(`/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
-    if (res.ok) return { ok: true, health: (await res.json()) as Health };
+    if (res.ok) {
+      const health = (await res.json()) as Health;
+      if (typeof health.privacy?.revision === "number") latestPrivacyRevision = health.privacy.revision;
+      return { ok: true, health };
+    }
     return { ok: false, failure: res.status === 401 || res.status === 403 ? "auth" : "error" };
   } catch (err) {
     // `AbortSignal.timeout` rejects with `TimeoutError`; a refused socket comes
@@ -319,9 +347,13 @@ export async function healthResult(): Promise<HealthResult> {
  */
 const THUMB_CACHE_VERSION = 2;
 
+/** Latest non-secret policy revision reported by `/health`, for remote cache busting. */
+let latestPrivacyRevision = 0;
+
 export function localThumbUrl(itemId: string, size: "medium" | "large" | "full", width?: number): string {
   const w = width ? `&w=${Math.round(width)}` : "";
-  return `${BACKEND}/thumb/${size}/${encodeURIComponent(itemId)}?v=${THUMB_CACHE_VERSION}${w}`;
+  const privacy = !isLocalMachine && latestPrivacyRevision > 0 ? `&privacy=${latestPrivacyRevision}` : "";
+  return `${BACKEND}/thumb/${size}/${encodeURIComponent(itemId)}?v=${THUMB_CACHE_VERSION}${w}${privacy}`;
 }
 
 /**
@@ -1339,6 +1371,138 @@ export function watchJob(id: string, onUpdate: (job: JobRecord) => void): () => 
   });
 
   return () => source.close();
+}
+
+/**
+ * Privacy settings are local-only server state and never travel to OneDrive.
+ * These shapes mirror the routes in `pipeline/src/server/routes/privacy.ts`
+ * (proposal §7.2); local declarations keep the app buildable while the shared
+ * package catches up, and are structural so the shared types can replace them.
+ */
+export interface PrivacyPolicy {
+  showWithheldScreenshots: boolean;
+  stripDerivedText: boolean;
+}
+
+export interface PrivacyRemoteStatus {
+  policy: PrivacyPolicy;
+  defaults: PrivacyPolicy;
+  revision: number;
+  exposed: boolean;
+  gated: boolean;
+  file: string;
+  warning: string | null;
+}
+
+export interface MaskedTerm {
+  id: string;
+  hint: string;
+  length: number;
+}
+
+export interface RedactionTermsStatus {
+  file: string;
+  status: "ok" | "missing" | "malformed";
+  warning: string | null;
+  count: number;
+  terms: MaskedTerm[];
+}
+
+export interface PrivacyStatus {
+  remote: PrivacyRemoteStatus;
+  terms: RedactionTermsStatus;
+}
+
+export interface ObservedApp {
+  package: string;
+  count: number;
+  allowed: boolean;
+  baseline: "shipped" | "not-shipped";
+  overlay: "included" | "excluded" | "none";
+  blockedBy?: string;
+}
+
+export interface ScreenshotAppsStatus {
+  baselineCount: number;
+  overlayFile: string;
+  overlay: "none" | "ok" | "malformed";
+  warning: string | null;
+  apps: ObservedApp[];
+  unlabelledCount: number;
+  totalScreenshots: number;
+}
+
+export interface RenderSettingsStatus {
+  file: string;
+  configuredPath: string | null;
+  source: "path" | "env-file" | "environment";
+  shadowed: boolean;
+  render: RenderCapability;
+}
+
+/** `GET /settings/privacy` — remote policy and masked redaction terms. Null when unreachable or 403. */
+export async function privacyStatus(): Promise<PrivacyStatus | null> {
+  try {
+    const res = await apiFetch("/settings/privacy", { cache: "no-store" });
+    return res.ok ? ((await res.json()) as PrivacyStatus) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `PUT /settings/privacy/remote` — partial policy patch; returns the fresh status. */
+export function setRemotePrivacy(patch: Partial<PrivacyPolicy>): Promise<PrivacyRemoteStatus> {
+  return put<PrivacyRemoteStatus>("/settings/privacy/remote", patch);
+}
+
+/** `GET /settings/privacy/apps` — observed apps with effective allowlist states. */
+export async function screenshotAppsStatus(): Promise<ScreenshotAppsStatus | null> {
+  try {
+    const res = await apiFetch("/settings/privacy/apps", { cache: "no-store" });
+    return res.ok ? ((await res.json()) as ScreenshotAppsStatus) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `POST /settings/privacy/apps` — turn one observed package on or off. */
+export function setScreenshotApp(pkg: string, allowed: boolean): Promise<ScreenshotAppsStatus> {
+  return post<ScreenshotAppsStatus>("/settings/privacy/apps", { package: pkg, allowed });
+}
+
+/** `POST /settings/privacy/apps/reset` — replace a malformed user overlay after confirmation. */
+export function resetScreenshotApps(): Promise<ScreenshotAppsStatus> {
+  return post<ScreenshotAppsStatus>("/settings/privacy/apps/reset", {});
+}
+
+/** `POST /settings/privacy/terms` with `{ add }`; the response never carries the raw term. */
+export function addRedactionTerm(term: string): Promise<RedactionTermsStatus> {
+  return post<RedactionTermsStatus>("/settings/privacy/terms", { add: term });
+}
+
+/** `POST /settings/privacy/terms` with `{ remove }`; removal is by opaque id. */
+export function removeRedactionTerm(id: string): Promise<RedactionTermsStatus> {
+  return post<RedactionTermsStatus>("/settings/privacy/terms", { remove: id });
+}
+
+/** `PUT /settings/privacy/terms/replace` — explicit repair for a malformed terms file. */
+export function replaceRedactionTerms(terms: string[]): Promise<RedactionTermsStatus> {
+  return put<RedactionTermsStatus>("/settings/privacy/terms/replace", { terms });
+}
+
+/** `GET /settings/render` — local render capability and the saved FFmpeg path. */
+export async function renderSettingsStatus(): Promise<RenderSettingsStatus | null> {
+  try {
+    const res = await apiFetch("/settings/render", { cache: "no-store" });
+    return res.ok ? ((await res.json()) as RenderSettingsStatus) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `PUT /settings/render/ffmpeg` — save or clear `FFMPEG_PATH` and re-probe. */
+export function setFfmpegPath(path: string | null): Promise<RenderSettingsStatus> {
+  return put<RenderSettingsStatus>("/settings/render/ffmpeg", { path });
 }
 
 /** The last job this tab started, so a reload can reattach to it. */

@@ -62,7 +62,8 @@ import { fmtDate, jobPhase, num, ui } from "./i18n";
 import qrcode from "qrcode-generator";
 import { checkProvider, keyState, providerChoice, providerName } from "./providerChoice";
 import { button, card, listCard, labelledInput, row, section, setPathValue, setRowValue } from "./settingsUi";
-import { screensSection } from "./screensSettings";
+import { privacySections } from "./privacySettings";
+import { renderSettingsSection } from "./renderSettings";
 import { localSourceStatus, onLocalSourceStatusChange, refreshArchiveSourceOptions } from "./sourceSelector";
 import { refreshCurrentArchive } from "./dayEdit";
 
@@ -352,6 +353,7 @@ export async function showSettings(): Promise<void> {
         librarySection(archive),
         writable ? offlineSection(sync) : null,
         writable ? storageSection(sync) : null,
+        writable ? renderSettingsSection() : null,
       ],
     },
     {
@@ -378,10 +380,15 @@ export async function showSettings(): Promise<void> {
         writable
           ? // Notifications sit beside generation because they are the job
             // server's way of saying a job finished.
-            [concurrencySection(), generationSection(), screensSection(), notifySection()]
+            [concurrencySection(), generationSection(), notifySection()]
           : [],
     },
     { id: "access", label: ui.settings.groups.access, build: () => (writable ? [remoteSection(), proxySection()] : []) },
+    {
+      id: "privacy",
+      label: ui.settings.groups.privacy,
+      build: () => (writable ? privacySections() : []),
+    },
     {
       id: "app",
       label: ui.settings.groups.app,

@@ -18,11 +18,13 @@ import {
   lockScreenCaptions,
   onScreenCaptions,
   screenCaptionsCount,
+  screenCaptionsOutdatedKey,
   screenCaptionsState,
   screenErrorText,
   unlockScreenCaptions,
 } from "../screenCaptions";
 import { screenKeyCanPersist } from "../screenKey";
+import { deriveReadingPresentation } from "../privacyState";
 
 /**
  * Search and Settings — the two screens that are mostly someone else's
@@ -141,50 +143,88 @@ function screenCaptionsGroup(): HTMLElement {
   const cancel = el<HTMLButtonElement>(`<button type="button" class="m-secondary"></button>`);
   cancel.textContent = ui.common.cancel;
   const result = Object.assign(document.createElement("p"), { className: "m-note" });
+  const recoveryHelp = Object.assign(document.createElement("p"), {
+    className: "m-note m-screen-recovery-help",
+    textContent: ui.privacy.screens.changedFormHelp,
+  });
+  recoveryHelp.hidden = true;
   const formActions = el<HTMLDivElement>(`<div class="m-unlock-actions"></div>`);
   formActions.append(cancel, go);
-  box.append(input, rememberRow, result, formActions);
+  box.append(input, rememberRow, recoveryHelp, result, formActions);
   section.body.appendChild(box);
 
   const forgetBox = el<HTMLDivElement>(`<div class="m-unlock"></div>`);
   forgetBox.hidden = true;
-  const forgetNote = Object.assign(document.createElement("p"), { className: "m-note", textContent: ui.generate.screensForgetConfirm });
+  const forgetNote = Object.assign(document.createElement("p"), { className: "m-note", textContent: ui.privacy.screens.forgetConfirm });
   const forgetActions = el<HTMLDivElement>(`<div class="m-unlock-actions"></div>`);
   const forgetCancel = el<HTMLButtonElement>(`<button type="button" class="m-secondary"></button>`);
   forgetCancel.textContent = ui.common.cancel;
   const forgetYes = el<HTMLButtonElement>(`<button type="button" class="m-danger"></button>`);
-  forgetYes.textContent = ui.generate.screensForgetYes;
+  forgetYes.textContent = ui.privacy.screens.forgetOnDevice;
   forgetActions.append(forgetCancel, forgetYes);
   forgetBox.append(forgetNote, forgetActions);
   section.body.appendChild(forgetBox);
 
+  // A read-only phone cannot rotate the archive passphrase. Its outdated card
+  // offers recovery and Forget only, and says where changing happens.
+  const readOnlyNote = Object.assign(document.createElement("p"), {
+    className: "m-note m-screen-readonly",
+    textContent: ui.privacy.screens.readOnlyPhone,
+  });
+  readOnlyNote.hidden = true;
+  section.body.appendChild(readOnlyNote);
+
   const value = badge;
   /** The form is open; its own button is the only one, so the row's is hidden. */
   let asking = false;
+  /** The open form is outdated-key recovery rather than normal Unlock. */
+  let recovering = false;
   /** The inline Forget confirmation is open. */
   let confirming = false;
   const paint = (): void => {
-    const s = screenCaptionsState();
+    const presentation = deriveReadingPresentation({
+      state: screenCaptionsState(),
+      count: screenCaptionsCount(),
+      outdatedKey: screenCaptionsOutdatedKey(),
+    });
     value.className = "m-setting-badge";
     countLine.hidden = true;
-    if (s.status === "ready") {
+    readOnlyNote.hidden = true;
+    recoveryHelp.hidden = !recovering;
+    if (presentation.kind === "unlocked") {
       value.textContent = ui.generate.screensUnlockedBadge;
       value.classList.add("is-unlocked");
-      countLine.textContent = ui.generate.screensOnDeviceCount(screenCaptionsCount());
+      countLine.textContent = ui.generate.screensOnDeviceCount(presentation.count);
       countLine.hidden = false;
-    } else if (s.status === "unavailable") {
-      value.textContent = ui.generate.screensNoCrypto;
+    } else if (presentation.kind === "unavailable") {
+      value.textContent = ui.privacy.screens.unavailable;
       value.className = "m-setting-value";
-    } else if (s.status === "failed") {
-      value.textContent = screenErrorText({ error: s.error.message, code: s.error.code, params: s.error.params });
+    } else if (presentation.kind === "outdated") {
+      value.textContent = ui.privacy.screens.passphraseChanged;
+      value.classList.add("is-locked");
+      countLine.textContent = ui.privacy.screens.changedExplanation;
+      countLine.hidden = false;
+      readOnlyNote.hidden = false;
+    } else if (presentation.kind === "error") {
+      value.textContent = screenErrorText({
+        error: presentation.error.message,
+        code: presentation.error.code,
+        params: presentation.error.params,
+      });
       value.className = "m-setting-value";
+    } else if (presentation.kind === "loading") {
+      value.textContent = ui.privacy.screens.loading;
+      value.classList.add("is-locked");
     } else {
       value.textContent = ui.generate.screensLockedBadge;
       value.classList.add("is-locked");
     }
-    const open = s.status === "ready";
-    unlock.hidden = asking || open || s.status === "unavailable";
-    forget.hidden = !open || confirming;
+    const ready = presentation.kind === "unlocked";
+    const outdated = presentation.kind === "outdated";
+    unlock.textContent = outdated ? ui.privacy.screens.enterNewPassphrase : ui.generate.screensUnlock;
+    unlock.hidden = asking || ready || presentation.kind === "unavailable";
+    forget.textContent = ui.privacy.screens.forgetOnDevice;
+    forget.hidden = !(ready || outdated) || confirming;
     actions.hidden = unlock.hidden && forget.hidden;
     forgetBox.hidden = !confirming;
   };
@@ -192,15 +232,25 @@ function screenCaptionsGroup(): HTMLElement {
   paint();
 
   unlock.addEventListener("click", () => {
+    const outdated = deriveReadingPresentation({
+      state: screenCaptionsState(),
+      count: screenCaptionsCount(),
+      outdatedKey: screenCaptionsOutdatedKey(),
+    }).kind === "outdated";
     asking = true;
+    recovering = outdated;
     box.hidden = false;
     result.textContent = "";
     result.classList.remove("tone-warn");
+    input.value = "";
+    input.placeholder = outdated ? ui.privacy.screens.enterNewPassphrase : ui.generate.screensPassEnter;
     // The checkbox is a promise only a surface with a key store can keep.
     // Remember starts off every time and only turns on when the reader ticks it.
     remember.checked = false;
+    rememberRow.hidden = true;
+    recoveryHelp.hidden = !outdated;
     void screenKeyCanPersist().then((can) => {
-      rememberRow.hidden = !can;
+      rememberRow.hidden = outdated || !can;
       remember.checked = false;
     });
     paint();
@@ -208,9 +258,12 @@ function screenCaptionsGroup(): HTMLElement {
   });
   const closeBox = (): void => {
     asking = false;
+    recovering = false;
     box.hidden = true;
     input.value = "";
     remember.checked = false;
+    rememberRow.hidden = true;
+    recoveryHelp.hidden = true;
     result.textContent = "";
     result.classList.remove("tone-warn");
     paint();
@@ -221,7 +274,8 @@ function screenCaptionsGroup(): HTMLElement {
     go.disabled = true;
     result.classList.remove("tone-warn");
     result.textContent = ui.generate.screensOpening;
-    const opened = await unlockScreenCaptions(input.value, !rememberRow.hidden && remember.checked);
+    const persist = recovering ? await screenKeyCanPersist() : !rememberRow.hidden && remember.checked;
+    const opened = await unlockScreenCaptions(input.value, persist);
     go.disabled = false;
     if (opened.status === "ready") {
       closeBox();
@@ -244,6 +298,7 @@ function screenCaptionsGroup(): HTMLElement {
   });
 
   forget.addEventListener("click", () => {
+    if (asking) closeBox();
     confirming = true;
     paint();
     forgetCancel.focus();

@@ -34,6 +34,7 @@ import {
   type ScreenCaptionsEnvelope,
 } from "./screenCrypto";
 import { forgetScreenKey, rememberScreenKey, recallScreenKey } from "./screenKey";
+import { keyOutcomeForCode, nextOutdatedKey } from "./privacyState";
 import { ui } from "./i18n";
 
 /**
@@ -96,6 +97,12 @@ export type ScreenCaptionsState =
 
 let state: ScreenCaptionsState = { status: "idle" };
 let pending: Promise<ScreenCaptionsState> | null = null;
+/**
+ * The saved passphrase was tried automatically and the file no longer opens
+ * with it (`passphrase-mismatch`). Presentation only: nothing is stored, no
+ * key format changes, and a wrong typed phrase never sets this.
+ */
+let outdatedKey = false;
 /** The sealed file, once fetched. Ciphertext, so keeping it costs nothing. */
 let envelope: ScreenCaptionsEnvelope | null | undefined;
 const listeners = new Set<(state: ScreenCaptionsState) => void>();
@@ -115,6 +122,11 @@ export function onScreenCaptions(listener: (state: ScreenCaptionsState) => void)
 /** The state as it stands. */
 export function screenCaptionsState(): ScreenCaptionsState {
   return state;
+}
+
+/** Whether the last reading failure was a saved key left behind by a passphrase change. */
+export function screenCaptionsOutdatedKey(): boolean {
+  return outdatedKey;
 }
 
 /** The descriptions, when they are open. */
@@ -138,6 +150,7 @@ export function screenCaptionFor(photoId: string): ScreenCaptionEntry | null {
 export function forgetScreenCaptions(): void {
   pending = null;
   envelope = undefined;
+  outdatedKey = false;
   setState({ status: "idle" });
 }
 
@@ -165,12 +178,14 @@ export async function ensureScreenCaptions(): Promise<ScreenCaptionsState> {
   if (pending) return pending;
   const run = (async (): Promise<ScreenCaptionsState> => {
     if (!cryptoAvailable()) {
+      outdatedKey = nextOutdatedKey(outdatedKey, "auto-open", "unavailable");
       const next: ScreenCaptionsState = { status: "unavailable" };
       setState(next);
       return next;
     }
     const passphrase = await recallScreenKey();
     if (!passphrase) {
+      outdatedKey = nextOutdatedKey(outdatedKey, "auto-open", "locked");
       const next: ScreenCaptionsState = { status: "locked" };
       setState(next);
       return next;
@@ -181,17 +196,20 @@ export async function ensureScreenCaptions(): Promise<ScreenCaptionsState> {
       if (!file) {
         // No file: nothing has been described yet, or the archive predates the
         // pass. Not an error, and not the same as "locked".
+        outdatedKey = nextOutdatedKey(outdatedKey, "auto-open", "unlocked");
         const next: ScreenCaptionsState = { status: "ready", entries: {} };
         setState(next);
         return next;
       }
       const open = await decryptScreenCaptions(file, passphrase);
+      outdatedKey = nextOutdatedKey(outdatedKey, "auto-open", "unlocked");
       const next: ScreenCaptionsState = { status: "ready", entries: open.entries };
       setState(next);
       return next;
     } catch (err) {
       const error =
         err instanceof ScreenCryptoError ? err : new ScreenCryptoError("descriptions-damaged", (err as Error).message);
+      outdatedKey = nextOutdatedKey(outdatedKey, "auto-open", keyOutcomeForCode(error.code));
       const next: ScreenCaptionsState = { status: "failed", error };
       setState(next);
       return next;
@@ -220,6 +238,7 @@ export async function ensureScreenCaptions(): Promise<ScreenCaptionsState> {
  */
 export async function unlockScreenCaptions(passphrase: string, persist = false): Promise<ScreenCaptionsState> {
   if (!cryptoAvailable()) {
+    outdatedKey = nextOutdatedKey(outdatedKey, "typed-unlock", "unavailable");
     const next: ScreenCaptionsState = { status: "unavailable" };
     setState(next);
     return next;
@@ -236,12 +255,14 @@ export async function unlockScreenCaptions(passphrase: string, persist = false):
     const file = await fetchEnvelope();
     const entries = file ? (await decryptScreenCaptions(file, passphrase)).entries : {};
     await rememberScreenKey(passphrase, persist);
+    outdatedKey = nextOutdatedKey(outdatedKey, "typed-unlock", "unlocked");
     const next: ScreenCaptionsState = { status: "ready", entries };
     setState(next);
     return next;
   } catch (err) {
     const error =
       err instanceof ScreenCryptoError ? err : new ScreenCryptoError("descriptions-damaged", (err as Error).message);
+    outdatedKey = nextOutdatedKey(outdatedKey, "typed-unlock", keyOutcomeForCode(error.code));
     const next: ScreenCaptionsState = { status: "failed", error };
     setState(next);
     return next;

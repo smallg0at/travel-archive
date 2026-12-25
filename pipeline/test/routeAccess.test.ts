@@ -204,7 +204,7 @@ describe("a shard read from the network", () => {
       extractedText: "OCR line",
       caption: "A caption",
       sensitive: null,
-      screenshot: { analyzable: true, sourceApp: "com.android.camera" },
+      screenshot: { analyzable: true, sourceApp: "com.google.android.apps.maps" },
       ...over,
     }) as unknown as PhotoRecord;
 

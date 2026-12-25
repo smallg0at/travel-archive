@@ -773,6 +773,34 @@ The asymmetry that remains on purpose: `search.json` leaves withheld screenshots
 out, so a guest can find them by browsing a month but not by searching. That is
 the owner's timeline, not an oversight.
 
+### Privacy settings are local-only, and their rules are enforced by the server
+
+- **Every privacy and local-rendering route is loopback-only**, reads included.
+  `privacyRoutes` and `renderRoutes` are separate so the five Privacy sections
+  never contain Local rendering; remote and read-only Settings pages omit both.
+- **The screenshot allowlist is baseline plus a user overlay.** The shipped
+  `screenshot-apps.json` is read-only. `ARCHIVE_HOME/data/screenshot-apps.json`
+  stores only exact-package include/exclude deltas. `mayBeAnalyzed` is the single
+  live gate and consults the effective overlay, not only the scan-written
+  `photo.screenshot.analyzable` snapshot. Turning an app off affects the next
+  pass without a scan; turning it back on updates the effective list live. A
+  malformed overlay falls back to baseline until an explicit Reset.
+- **Redaction terms never travel raw.** APIs return masked hints, lengths and
+  opaque HMAC ids; matching reads the local file. A malformed terms file is
+  reported and left untouched until an explicit Replace.
+- **Shared-reader rules fail closed.** Missing `data/privacy.json` keeps the old
+  defaults (withheld screenshots visible, derived text stripped). Malformed or
+  unknown-version policy hides withheld screenshots and strips derived text
+  until repaired. Hiding wins over stripping; owner loopback reads are never
+  filtered. `/thumb` and `/thumb/state` refuse hidden ids before touching cache
+  or Graph, `/thumb/sizes` and `/thumb/warm` ignore them, and non-local
+  thumbnail responses are `private, no-store`. Prebuilt search, translation,
+  index and home responses are filtered at read under the live policy.
+- **`FFMPEG_PATH` is editable only through `.env` via `configStore`**, bounded
+  and validated without control characters; a real environment variable wins
+  and is reported as shadowed. Saving resets the render-capability cache and
+  re-probes; a bad path is saved with `ffmpeg: null` rather than crashing.
+
 ## A composed archive view is not a mirror file
 
 The archive is now OneDrive plus registered local sources. `source=all` (the

@@ -367,6 +367,26 @@ Its bar copy is compact (32px track, 28px segments, 7px/5px radii) so it reads
 as a toolbar control rather than a second header, while an expanded
 pseudo-element keeps a 44px vertical touch area.
 
+### Privacy settings
+
+Geometry and placement follow the privacy settings proposal: the writable
+sidebar gains a Privacy group (隐私) with five sections, while Archive (档案)
+owns Local rendering and its `FFMPEG_PATH` field. The screenshot-description
+section keeps one shared server status hub: the writing card owns the single
+set/adopt/change form and the reading card links to it. A saved phone or browser
+key that no longer opens the uploaded file shows Passphrase changed with
+recovery by entering the new passphrase or Forget; a wrong typed phrase stays a
+form error and damaged ciphertext keeps its own error. Read-only phones get no
+change link and say that changing the archive passphrase happens on the writing
+computer.
+
+The observed-app allowlist can be large (hundreds of packages). Its section
+shows the first 12 allowed-first rows with a package filter and an explicit
+Show all button, and toggling a switch updates the existing rows in place so
+scroll position and keyboard focus stay where the reader used them. Privacy
+routes are loopback-only; remote thumbnails include the non-secret policy
+revision from `/health` and are served `private, no-store`.
+
 ### CSS gotcha, if you add another `hidden`-toggled element
 
 It is the trap described in `docs/working-style.md` → "Watch for `display: …`

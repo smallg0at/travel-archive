@@ -153,8 +153,11 @@ not in the description, so filling it in means walking the shards once and
 matching ids: `npm run --workspace pipeline screens:dates` (and the screenshot
 pass itself now fills it in as it goes). Done on 2026-10-21 for all 2,352.
 
-**What is left:** moving the section out of Generate into Settings, next to the
-other sections (the position is decided, the move is not).
+**Settings now owns it.** Screenshot descriptions, the local service that writes
+new ones and the allowlist live under Settings -> Privacy, together with the
+local redaction-term list and the shared-reader rules the server enforces.
+Local rendering capability and `FFMPEG_PATH` live under Settings -> Archive as
+"Local rendering", shown only to the owner on this machine.
 
 ---
 

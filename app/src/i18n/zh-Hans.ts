@@ -311,6 +311,165 @@ export const zhHans: Messages = {
     existingFailed: "同步失败",
     starting: "正在启动",
   },
+  privacy: {
+    loading: "加载中",
+    unavailable: "不可用。请更新档案服务端。",
+    screens: {
+      onDevice: "这台设备",
+      locked: "未解锁",
+      unlocked: "已解锁",
+      loading: "加载中",
+      unavailable: "此连接不可用",
+      passphraseChanged: "口令已更改",
+      changedExplanation:
+        "这台设备保存的口令已无法打开这些描述。口令已在另一台设备上更改。",
+      changedCardHelp:
+        "输入新口令即可在这里读取描述。只有新口令成功打开描述后，才会替换这台设备保存的口令。",
+      changedFormHelp:
+        "请输入写入描述的电脑所设置的口令。只有成功打开描述后，才会替换这台设备上保存的副本。",
+      readOnlyPhone:
+        "这部手机无法更改档案口令。请在写入描述的电脑上更改。",
+      readOnlyOther:
+        "这台设备可以读取描述，但不能更改档案口令。如需更改，请在写入描述的电脑上操作。在这里可以输入新口令，或忘记口令。",
+      count: (n: number) =>
+        n === 0
+          ? "这台设备可读取 0 条描述"
+          : `这台设备可读取 ${num(n)} 条描述`,
+      readNote: "描述在上传前已加密。设备需要口令才能打开。",
+      unlock: "解锁",
+      forgetOnDevice: "在这台设备上忘记口令",
+      forgetConfirm:
+        "这台设备之后会重新要求输入口令。描述内容和服务端保存的密钥不会改变。",
+      changeLink: "在“描述新截图”中更改口令",
+      enterNewPassphrase: "输入新口令",
+      opening: "正在解锁",
+      passphraseLabel: "口令",
+    },
+    describing: {
+      title: "描述新截图",
+      thisComputer: "这台电脑",
+      readiness: {
+        loading: "加载中",
+        unavailable: "不可用",
+        ready: "可以描述",
+        noLocalService: "尚未选择本机服务",
+        setPassphrase: "需要设置口令",
+        deviceOnly: "仅保存在这台设备上",
+        cannotStore: "无法保存口令",
+      },
+      passphraseRow: "新描述使用的口令",
+      passphraseValue: {
+        loading: "加载中",
+        unavailable: "不可用",
+        saved: "已保存在这台电脑",
+        deviceOnly: "仅在这台设备上",
+        notSet: "未设置",
+        notAvailable: "这台系统不可用",
+      },
+      setPassphrase: "设置口令",
+      adoptPassphrase: "使用这台设备的口令",
+      changePassphrase: "更改口令",
+      changeTitle: "更改口令",
+      setTitle: "设置口令",
+      newPassphrase: "新口令",
+      repeatPassphrase: "再次输入口令",
+      changeWarning:
+        "更改口令会重新加密所有描述。保存了旧口令的其他设备会被要求输入新口令。如果丢失新口令，截图只能重新描述。",
+      cardHelp:
+        "新描述会先用这个口令在这台电脑上加密，然后再上传。这个口令与上方读取描述的设备共用。",
+      serviceNote: "在这台电脑上本地运行，截图不会离开这台电脑。",
+    },
+    apps: {
+      title: "允许描述的截图",
+      intro:
+        "选择哪些应用的截图可以发送给 AI 服务生成说明。其他截图仍保留在相册中，只能在本机描述。",
+      filterLabel: "筛选应用",
+      filterPlaceholder: "应用包名",
+      showing: (shown: number, total: number) => `显示 ${num(shown)} / ${num(total)} 个应用。`,
+      showAll: (total: number) => `显示全部 ${num(total)} 个应用`,
+      showFewer: "收起列表",
+      noMatch: "没有匹配该筛选条件的应用。",
+      shipped: "随应用附带",
+      included: "由你添加",
+      excluded: "由你关闭",
+      notApproved: "未批准",
+      blocked: "被你的自定义规则阻止",
+      footer:
+        "附带规则与个人规则会合并生效。应用更新可以新增应用，但不会撤销你在这里做的选择。",
+      unlabelled: (n: number) => `${num(n)} 张截图没有应用名称，始终不会被描述。`,
+      saved: "已保存。将在下一次生成说明时生效。已有说明不会删除。",
+      savedNextPass: "已保存。将在下一次生成说明时生效。",
+      savedOff: "已保存。之后的生成说明将跳过该应用的截图。已有说明不会删除。",
+      empty: "还没有找到带应用名称的截图。请先运行扫描。",
+      malformed:
+        "无法读取你的应用规则，目前使用随应用附带的列表。可以手动修复文件，或在这里替换为新列表。",
+      replace: "替换应用规则",
+      replaceConfirm:
+        "要用随应用附带的列表替换你的应用规则吗？你个人的开启和关闭选择将被清除。",
+      replaced: "已保存。正在使用随应用附带的列表。",
+    },
+    terms: {
+      title: "脱敏词",
+      intro:
+        "这些词出现在照片文字中时，该照片不会进入当天摘要。可填写你的姓名、旅行时使用的其他姓名，或其他能识别身份的词组。匹配不区分大小写，每条至少 3 个字符。只保存在这台电脑上，接口不会返回完整内容。",
+      addLabel: "添加词语",
+      addButton: "添加",
+      remove: "移除",
+      characters: (n: number) => `${num(n)} 个字符`,
+      applyNote: "修改会在下次运行脱敏时生效。已有文字不会自动重新检查。",
+      saved: "已保存。请运行脱敏，把新词语应用到已有文字。",
+      removed: "已移除。请再次运行脱敏以更新已有文字。",
+      short: "至少输入 3 个字符。",
+      long: "最多输入 120 个字符。",
+      duplicate: "这个词语已经在列表中。",
+      malformed:
+        "无法读取 redaction-terms.json，该文件中的词语目前均未生效。可以手动修复文件，或在这里替换为新列表。",
+      replace: "替换文件",
+      replaceConfirm: "要用新的空列表替换无法读取的文件吗？现有内容将被丢弃。",
+      replaced: "已保存。现在可以添加词语了。",
+    },
+    shared: {
+      title: "共享读者",
+      intro:
+        "这些规则适用于在其他设备上使用共享密码打开档案的人，不会改变你在这里看到的内容。",
+      showLabel: "允许共享读者查看被保留的截图",
+      showHelp:
+        "“被保留”指未进入 AI 截图描述的截图，以及被标记为敏感的照片。关闭后，共享读者无法打开它们：它们会从月份、查看器、搜索和缩略图中消失。",
+      showOffSaved:
+        "已保存。被保留的截图不会再出现在新的共享请求中。已经打开过的图片无法收回。",
+      stripLabel: "对共享读者移除派生文字",
+      stripHelp:
+        "对被保留的截图移除 OCR 转写、脱敏匹配片段和本地文件夹路径。只有在所有持有共享密码的人都应看到这些文字时才关闭。",
+      stripConfirm:
+        "共享读者将收到被保留截图的 OCR 转写、脱敏匹配片段和本地文件夹路径。",
+      allowDerived: "允许派生文字",
+      stripDisabledHelp: "隐藏被保留的截图时无需此项",
+      policyNote: "这些规则由这台服务器执行，不会保存到 OneDrive。",
+      policySaved: "已保存。对新请求立即生效。共享读者需要刷新页面。",
+      remoteOffNote: "远程访问当前已关闭。在“访问”中开启后，这些规则就会生效。",
+      remoteUngated:
+        "远程访问已开启，但没有设置共享密码。请在“访问”中设置密码，让这些规则适用于共享读者。",
+    },
+    render: {
+      title: "本地渲染",
+      intro: "当 OneDrive 无法提供缩略图时，由这台电脑生成的预览。",
+      images: "图片",
+      heif: "HEIC 与 HEIF",
+      ffmpeg: "FFmpeg",
+      available: "可用",
+      unavailable: "不可用",
+      notFound: "未找到",
+      pathLabel: "FFmpeg 路径",
+      pathPlaceholder: "ffmpeg",
+      pathHelp: "留空则使用 PATH 中的 ffmpeg。",
+      savePath: "保存路径",
+      clear: "清除",
+      note: "视频封面和 DNG 预览需要 FFmpeg。其他预览不受影响。",
+      savedFound: "已保存。已找到 FFmpeg，可以使用视频封面和 DNG 预览。",
+      savedBad: "已保存，但该路径没有响应为 FFmpeg。视频封面和 DNG 预览不可用。",
+    },
+  },
+
   settings: {
     loading: "正在加载设置",
     syncState: {
@@ -510,6 +669,7 @@ export const zhHans: Messages = {
       sync: "OneDrive",
       generate: "生成",
       access: "访问",
+      privacy: "隐私",
       app: "应用",
     },
     notices: "许可",

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { configFile } from "./paths.js";
+import { isScreenshotAppAllowed } from "./screenshotPolicy.js";
 import type { PhotoRecord, ScreenshotPolicy } from "@travel-archive/shared";
 
 /**
@@ -68,12 +69,16 @@ export async function loadScreenshotAllowlist(): Promise<string[]> {
  * name, so one entry can cover a family (`hafas` catches both the German and
  * Austrian rail apps) and the file stays readable for a human to edit.
  */
-export function screenshotPolicyFor(fileName: string, allowlist: string[]): ScreenshotPolicy {
+export function screenshotPolicyFor(fileName: string, allowlist?: string[]): ScreenshotPolicy {
   const sourceApp = packageOf(fileName);
   if (!sourceApp) return { sourceApp: null, analyzable: false };
 
-  const lower = sourceApp.toLowerCase();
-  return { sourceApp, analyzable: allowlist.some((entry) => lower.includes(entry)) };
+  // A caller-supplied baseline remains a pure helper for tests and callers
+  // without an archive; production scans omit it and consult the live overlay.
+  const analyzable = allowlist
+    ? allowlist.some((entry) => sourceApp.toLowerCase().includes(entry.toLowerCase()))
+    : isScreenshotAppAllowed(sourceApp);
+  return { sourceApp, analyzable };
 }
 
 /**
@@ -83,5 +88,8 @@ export function screenshotPolicyFor(fileName: string, allowlist: string[]): Scre
  * wire, so it belongs in one place rather than being re-derived per caller.
  */
 export function mayBeAnalyzed(photo: PhotoRecord): boolean {
-  return photo.screenshot === null || photo.screenshot.analyzable;
+  if (photo.screenshot === null) return true;
+  // The stored flag is a scan-time snapshot; the live allowlist is the gate so
+  // a Settings toggle takes effect on the next pass without another scan.
+  return isScreenshotAppAllowed(photo.screenshot.sourceApp);
 }

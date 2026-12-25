@@ -105,6 +105,7 @@ const WRITABLE = [
   // user) because a passphrase lying in plaintext beside the ciphertext defeats
   // the point of the ciphertext. See DEPRECATED.
   "SCREENSHOT_PROVIDER",
+  "FFMPEG_PATH",
 ] as const;
 
 /**
@@ -236,7 +237,9 @@ export type ConfigPatch = Partial<Record<WritableKey, string | null>> &
   Partial<Record<(typeof DEPRECATED)[number], null>>;
 
 export async function saveConfig(patch: ConfigPatch): Promise<ConfigStatus> {
-  const entries = Object.entries(patch).filter(([k, v]) => WRITABLE.includes(k as WritableKey) && v !== undefined) as [
+  const entries = Object.entries(patch)
+    .filter(([k, v]) => WRITABLE.includes(k as WritableKey) && v !== undefined)
+    .map(([k, v]) => [k, k === "FFMPEG_PATH" && typeof v === "string" ? v.trim() || null : v]) as [
     WritableKey,
     string | null,
   ][];
@@ -265,6 +268,10 @@ export async function saveConfig(patch: ConfigPatch): Promise<ConfigStatus> {
       if (!/^\d+$/.test(value) || !Number.isInteger(n) || n < 1 || n > 16) {
         throw new Error("Parallel requests must be a whole number from 1 to 16");
       }
+    }
+    if (key === "FFMPEG_PATH" && value !== null) {
+      if (/[\r\n\0]/.test(value)) throw new Error("FFMPEG_PATH must not contain control characters");
+      if (value.length > 1024) throw new Error("FFMPEG_PATH must be at most 1024 characters");
     }
   }
 
@@ -327,6 +334,9 @@ export async function saveConfig(patch: ConfigPatch): Promise<ConfigStatus> {
   // keeps that first reading so the form can say "saved, restart to apply"
   // rather than claiming a change that has not happened.
   for (const [key, value] of entries) {
+    // A real environment variable beats .env. Leave it in place so the running
+    // process keeps the precedence the next start will also apply.
+    if (shadowedByEnvironment(key)) continue;
     if (value === null) delete process.env[key];
     else process.env[key] = value;
   }

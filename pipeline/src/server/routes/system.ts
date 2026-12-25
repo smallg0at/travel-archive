@@ -8,6 +8,7 @@ import { hasCachedAccount } from "../../auth.js";
 import { configStatus, isWritableKey, saveConfig } from "../../configStore.js";
 import { diagnostics } from "../../diagnostics.js";
 import { renderCapability } from "../../localThumb.js";
+import { privacyRevision } from "../../privacyPolicy.js";
 import { sendTestNotification } from "../../notify.js";
 import { validateProvider } from "../../providers/index.js";
 import { json, readJsonBody, type Route } from "../http.js";
@@ -39,6 +40,8 @@ export const systemRoutes = (ctx: RouteContext): Route[] => [
         lastFinished: jobs.lastFinished(),
         warming: warmingStatus(),
         render: await renderCapability(),
+        // Cache-busting revision only; policy fields stay local.
+        privacy: { revision: await privacyRevision() },
         // A remembered answer, not a probe: whether the last thumbnail fetch
         // failed because OneDrive's content backend refused it. The app reads
         // this to say "the far end is having trouble" instead of drawing blank

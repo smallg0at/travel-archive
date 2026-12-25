@@ -42,6 +42,8 @@ import {
 } from "../media.js";
 import { mirrorOrFetch, archiveStatus } from "../mirror.js";
 import { redactShardForGuest } from "../shardView.js";
+import { privacyPolicySnapshot } from "../../privacyPolicy.js";
+import { filterRemoteHomeText, filterRemoteIndexText, filterRemoteSearchText, filterRemoteTranslationText, isWithheldPhotoId } from "../../remoteArchiveView.js";
 import { CONTENT_LANGUAGES } from "@travel-archive/shared";
 import { ArchiveSchemaError, parseArchiveJson, validateArchiveIndex, validatePhotoShard } from "../../archiveSchema.js";
 import type { RouteContext } from "./context.js";
@@ -435,30 +437,36 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
   [
     /^\/archive\/index$/,
     "GET",
-    async (_req, res) => {
+    async (req, res) => {
       const body = await mirrorOrFetch("index.json");
       if (!body) return json(res, 404, { error: "No index.json, in the mirror or in OneDrive" });
-      sendJsonText(res, body);
+      if (ctx.access.isLocal(req)) return sendJsonText(res, body);
+      const policy = await privacyPolicySnapshot();
+      sendJsonText(res, await filterRemoteIndexText(body, policy.policy, policy.revision));
     },
   ],
 
   [
     /^\/archive\/search$/,
     "GET",
-    async (_req, res) => {
+    async (req, res) => {
       const body = await mirrorOrFetch("search.json");
       if (!body) return json(res, 404, { error: "No search.json, in the mirror or in OneDrive" });
-      sendJsonText(res, body);
+      if (ctx.access.isLocal(req)) return sendJsonText(res, body);
+      const policy = await privacyPolicySnapshot();
+      sendJsonText(res, await filterRemoteSearchText(body, policy.policy, policy.revision));
     },
   ],
 
   [
     /^\/archive\/home$/,
     "GET",
-    async (_req, res) => {
+    async (req, res) => {
       const body = await mirrorOrFetch("home.json");
       if (!body) return json(res, 404, { error: "No home.json, in the mirror or in OneDrive" });
-      sendJsonText(res, body);
+      if (ctx.access.isLocal(req)) return sendJsonText(res, body);
+      const policy = await privacyPolicySnapshot();
+      sendJsonText(res, await filterRemoteHomeText(body, policy.policy, policy.revision));
     },
   ],
   /**
@@ -486,9 +494,10 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
       const body = await mirrorOrFetch(`photos/${month}.json`);
       if (!body) return json(res, 404, { error: `No shard for ${month}, in the mirror or in OneDrive` });
       // The owner reads the shard unchanged; a reader on the network gets the
-      // same photographs without the machine-written text about the withheld
-      // ones — see shardView.ts for which fields and why.
-      sendJsonText(res, ctx.access.isLocal(req) ? body : redactShardForGuest(body));
+      // server privacy policy applied (remove or strip withheld records).
+      if (ctx.access.isLocal(req)) return sendJsonText(res, body);
+      const policy = await privacyPolicySnapshot();
+      sendJsonText(res, redactShardForGuest(body, policy.policy));
     },
   ],
   /**
@@ -499,20 +508,24 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
   [
     /^\/archive\/i18n\/([a-z]{2}(?:-[A-Za-z]{2,4})?)\/index$/,
     "GET",
-    async (_req, res, [lang]) => {
+    async (req, res, [lang]) => {
       const body = await mirrorOrFetch(`i18n/${lang}/index.json`);
       if (!body) return json(res, 404, { error: `No ${lang} text, in the mirror or in OneDrive` });
-      sendJsonText(res, body);
+      if (ctx.access.isLocal(req)) return sendJsonText(res, body);
+      const policy = await privacyPolicySnapshot();
+      sendJsonText(res, await filterRemoteTranslationText(body, policy.policy, policy.revision));
     },
   ],
 
   [
     /^\/archive\/i18n\/([a-z]{2}(?:-[A-Za-z]{2,4})?)\/shard\/(\d{4}-\d{2})$/,
     "GET",
-    async (_req, res, [lang, month]) => {
+    async (req, res, [lang, month]) => {
       const body = await mirrorOrFetch(`i18n/${lang}/photos/${month}.json`);
       if (!body) return json(res, 404, { error: `No ${lang} captions for ${month}, in the mirror or in OneDrive` });
-      sendJsonText(res, body);
+      if (ctx.access.isLocal(req)) return sendJsonText(res, body);
+      const policy = await privacyPolicySnapshot();
+      sendJsonText(res, await filterRemoteTranslationText(body, policy.policy, policy.revision));
     },
   ],
   /**
@@ -525,8 +538,14 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
   [
     /^\/thumb\/state\/(medium|large|full)\/(.+)$/,
     "GET",
-    async (_req, res, [size, encodedId]) => {
+    async (req, res, [size, encodedId]) => {
       const itemId = decodeURIComponent(encodedId);
+      if (!ctx.access.isLocal(req)) {
+        const policy = await privacyPolicySnapshot();
+        if (!policy.policy.showWithheldScreenshots && (await isWithheldPhotoId(itemId, policy.policy, policy.revision))) {
+          return json(res, 200, { state: "unknown" });
+        }
+      }
       json(res, 200, { state: knownUnavailable(size as ThumbSize, itemId) ? "unavailable" : "unknown" });
     },
   ],
@@ -559,6 +578,12 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
       const localId = parseLocalPhotoId(itemId);
       if (localId.kind !== "not-local" && !ctx.access.isLocal(req)) return json(res, 404, { error: "No such photo" });
       if (localId.kind === "invalid") return json(res, 404, { error: "No such photo" });
+      if (!ctx.access.isLocal(req)) {
+        const policy = await privacyPolicySnapshot();
+        if (!policy.policy.showWithheldScreenshots && (await isWithheldPhotoId(itemId, policy.policy, policy.revision))) {
+          return json(res, 404, { error: "No such photo" });
+        }
+      }
       if (localId.kind === "local" && size === "full" && localMediaKind(localId.relativePath) === "video") {
         return json(res, 404, { error: "Use the video route for local video" });
       }
@@ -609,7 +634,11 @@ export const archiveRoutes = (ctx: RouteContext): Route[] => [
           // browser's own cache, which is where the speed came from anyway.
           "Cache-Control":
             opts.cacheControl ??
-            (ctx.access.gated ? "private, max-age=31536000, immutable" : "public, max-age=31536000, immutable"),
+            (ctx.access.isLocal(req)
+              ? ctx.access.gated
+                ? "private, max-age=31536000, immutable"
+                : "public, max-age=31536000, immutable"
+              : "private, no-store"),
         });
         res.end(bytes);
       };

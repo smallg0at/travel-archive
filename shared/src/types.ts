@@ -1280,3 +1280,64 @@ export function applyEdits(
 
   return { summary: edits.summary ?? summary, segments: next, orphaned };
 }
+
+export interface PrivacyPolicy {
+  showWithheldScreenshots: boolean;
+  stripDerivedText: boolean;
+}
+
+export interface PrivacyRemoteStatus {
+  policy: PrivacyPolicy;
+  defaults: PrivacyPolicy;
+  revision: number;
+  exposed: boolean;
+  gated: boolean;
+  file: string;
+  warning: string | null;
+}
+
+export interface MaskedTerm {
+  id: string;
+  hint: string;
+  length: number;
+}
+
+export interface RedactionTermsStatus {
+  file: string;
+  status: "ok" | "missing" | "malformed";
+  warning: string | null;
+  count: number;
+  terms: MaskedTerm[];
+}
+
+export interface PrivacyStatus {
+  remote: PrivacyRemoteStatus;
+  terms: RedactionTermsStatus;
+}
+
+export interface ObservedApp {
+  package: string;
+  count: number;
+  allowed: boolean;
+  baseline: "shipped" | "not-shipped";
+  overlay: "included" | "excluded" | "none";
+  blockedBy?: string;
+}
+
+export interface ScreenshotAppsStatus {
+  baselineCount: number;
+  overlayFile: string;
+  overlay: "none" | "ok" | "malformed";
+  warning: string | null;
+  apps: ObservedApp[];
+  unlabelledCount: number;
+  totalScreenshots: number;
+}
+
+export interface RenderSettingsStatus {
+  file: string;
+  configuredPath: string | null;
+  source: "path" | "env-file" | "environment";
+  shadowed: boolean;
+  render: { images: boolean; heif: boolean; ffmpeg: string | null };
+}
