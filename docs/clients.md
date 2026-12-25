@@ -334,8 +334,8 @@ touch targets, but its controls use the same Fluent 2 tokens as desktop
 Settings and Generate: solid card surfaces, hairline dividers, 6px control and
 field radii, accent primary buttons with adaptive `--accent-foreground`,
 neutral secondary and danger buttons, WinUI-style TextBox fields, segmented
-tracks for theme/language/trip-gallery/share choices and 40×20 switches with
-real checkbox inputs behind them. The rules live under `body.m` in
+tracks for theme, grid density, trip-gallery and share choices, and 40×20
+switches with real checkbox inputs behind them. The rules live under `body.m` in
 `app/src/mobile/mobile.css`, so the desktop page is unaffected. Photo grids,
 reading typography, the always-dark viewer and map medallions keep their
 existing treatments.
@@ -345,6 +345,20 @@ callback (`onOpenTrip` in `app/src/search.ts`), so tapping a trip result opens
 the trip route instead of looking for desktop-only sidebar pins. Session
 banners and toasts sit above sheets and the viewer, and `Remember on this
 phone` starts off and only persists a passphrase after a successful unlock.
+
+Segmented controls share one anatomy on both shells: a recessed translucent
+track with no border (`rgba(118,118,128,.12)` light, `rgba(255,255,255,.08)`
+dark) and a raised selected piece (white with a faint shadow in light mode,
+brighter translucent white in dark mode). This covers Settings theme and grid
+density, Trip/Gallery, share card styles and caption sources, and the Generate
+tab strip. On the phone, screenshot descriptions show a compact Locked or
+Unlocked pill in the summary row, with the readable count on its own line when
+unlocked. The offline card demotes its full-width action to a disabled
+`All months cached ✓` secondary button only when `kept >= total`, keeping the
+accent primary button for missing months. The share sheet keeps its primary
+and secondary actions in a fixed footer, uses three single-row toggle chips
+for Caption, Date and Place, and shows the spinner and `Rendering preview…`
+inside the preview frame while the card bitmap loads.
 
 ### CSS gotcha, if you add another `hidden`-toggled element
 

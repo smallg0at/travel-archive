@@ -160,30 +160,29 @@ body.m h1, body.m h2, body.m h3, body.m h4, body.m p { margin: 0; }
   display: inline-flex;
   gap: 2px;
   margin-top: 12px;
-  padding: 2px;
-  border: 1px solid var(--fluent-card-border);
-  border-radius: 6px;
+  padding: 3px;
+  border: none;
+  border-radius: 9px;
   background: var(--fluent-segment-track);
 }
 .m .m-seg-btn {
   min-height: 44px;
   padding: 0 16px;
-  border: 1px solid transparent;
-  border-radius: 4px;
+  border: none;
+  border-radius: 7px;
   font-size: 14px;
   font-weight: 500;
-  color: var(--text-secondary);
+  color: var(--fluent-segment-muted);
   background: transparent;
-  transition: background-color .12s, border-color .12s, color .12s;
+  transition: background-color .12s, color .12s;
 }
-.m .m-seg-btn:hover { color: var(--text); background: var(--fluent-row-bg); }
+.m .m-seg-btn:not(.is-active):hover { color: var(--fluent-segment-fg); }
 .m .m-seg-btn:focus-visible { outline: 2px solid var(--fluent-focus); outline-offset: 1px; }
 .m .m-seg-btn.is-active {
   background: var(--fluent-segment-selected);
-  border-color: var(--fluent-card-border);
-  color: var(--text);
+  color: var(--fluent-segment-fg);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .12);
+  box-shadow: var(--fluent-segment-shadow);
 }
 
 .m .m-page-head { padding: 6px var(--gutter) 10px; }
@@ -508,14 +507,14 @@ body.m .m-map.is-expanded .m-map-expand { display: none; }
 .m .m-chip.is-static {
   min-height: 32px;
   border-color: var(--fluent-card-border);
-  background: var(--fluent-segment-track);
+  background: var(--fluent-row-bg);
   color: var(--text-secondary);
 }
 .m button.m-chip:active { background: var(--fluent-control-hover); }
 .m button.m-chip:focus-visible { outline: 2px solid var(--fluent-focus); outline-offset: 2px; }
 .m .m-chip.is-active {
-  background: var(--fluent-segment-selected);
-  border-color: var(--fluent-card-border);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
   color: var(--accent);
   font-weight: 600;
 }
@@ -1004,36 +1003,63 @@ body.m .m-map.is-expanded .m-map-expand { display: none; }
 .m .m-setting-label { flex: none; white-space: nowrap; }
 .m .m-setting + .m-setting { border-top: 1px solid var(--fluent-divider); }
 .m .m-setting-value { color: var(--text-secondary); text-align: right; min-width: 0; overflow-wrap: anywhere; }
+.m .m-setting-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.m .m-setting-badge.is-locked {
+  color: var(--fluent-warn-fg);
+  background: var(--fluent-warn-bg);
+  border-color: var(--fluent-warn-border);
+}
+.m .m-setting-badge.is-unlocked {
+  color: var(--fluent-ok-fg);
+  background: var(--fluent-badge-bg);
+  border-color: color-mix(in srgb, var(--fluent-ok-fg) 28%, transparent);
+}
+.m .m-settings-group .m-note.m-screen-count {
+  padding: 0 0 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.m .m-screen-count[hidden] { display: none; }
 .m .m-settings-group > .density-control, .m .m-settings-group > select { margin: 10px 0; }
-/* The desktop segmented anatomy, sized for a thumb: same 6px track, 2px
-   padding, hairline border and raised-neutral selected segment. */
+/* The desktop segmented anatomy, sized for a thumb: a recessed grey track and
+   a raised white (light) or lighter translucent (dark) selected segment. */
 .m .m-settings-group .density-control {
   display: flex;
   gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--fluent-card-border);
-  border-radius: 6px;
+  padding: 3px;
+  border: none;
+  border-radius: 9px;
   background: var(--fluent-segment-track);
 }
 .m .m-settings-group .density-control button {
   flex: 1;
   min-height: 44px;
   padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: 4px;
+  border: none;
+  border-radius: 7px;
   font-size: 14px;
   font-weight: 500;
-  color: var(--text-secondary);
+  color: var(--fluent-segment-muted);
   background: transparent;
 }
-.m .m-settings-group .density-control button:hover { color: var(--text); background: var(--fluent-row-bg); }
+.m .m-settings-group .density-control button:not(.active):hover { color: var(--fluent-segment-fg); }
 .m .m-settings-group .density-control button:focus-visible { outline: 2px solid var(--fluent-focus); outline-offset: 1px; }
 .m .m-settings-group .density-control button.active {
   background: var(--fluent-segment-selected);
-  border-color: var(--fluent-card-border);
-  color: var(--text);
+  color: var(--fluent-segment-fg);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .12);
+  box-shadow: var(--fluent-segment-shadow);
 }
 /* WinUI TextBox with the native picker left alone and the desktop chevron. */
 .m .m-settings-group > select {
@@ -1065,7 +1091,8 @@ body.m .m-map.is-expanded .m-map-expand { display: none; }
   border-bottom-color: var(--accent);
   box-shadow: none;
 }
-.m .m-settings-group > .m-primary { width: 100%; margin: 2px 0 12px; }
+.m .m-settings-group > .m-primary, .m .m-settings-group > .m-secondary { width: 100%; margin: 2px 0 12px; }
+.m .m-offline-cache[disabled] { opacity: .62; }
 .m .m-device-photos .m-primary { width: 100%; margin-top: 10px; }
 .m .m-device-photos .m-note { margin-top: 10px; }
 .m .m-settings-group .m-note { padding: 0 0 12px; font-size: 13px; }
@@ -1253,8 +1280,10 @@ body.m {
 
 @media (prefers-reduced-motion: reduce) {
   .m .m-sheet, .m .m-sheet-backdrop, .m .m-screen, .m .m-viewer, .m .m-map, .m .m-banner, .m .m-toast, .m .m-tab svg, .m .m-viewer-sheet { animation: none !important; }
-  .m :is(.m-tab, .m-icon-btn, .m-map-btn, .m-chip, .m-primary, .m-secondary, .m-danger, .m-trip-card, .m-then, .m-row-card, .m-day-row, .m-month-row, .m-list-row, .m-share-actions button):active { transform: none; }
-  .m :is(.m-primary, .m-secondary, .m-danger, .m-chip, .m-seg-btn, .m-settings-group .density-control button, .m-share-segment label, .m-share-actions button, .set-toggle input, .m-unlock input, .m-share-custom) { transition: none !important; }
+  .m .m-share-preview.is-loading, .m .m-share-state::before { animation: none !important; }
+  .m .m-share-preview { transition: none !important; }
+  .m :is(.m-tab, .m-icon-btn, .m-map-btn, .m-chip, .m-primary, .m-secondary, .m-danger, .m-trip-card, .m-then, .m-row-card, .m-day-row, .m-month-row, .m-list-row, .m-share-actions button, .m-share-chip):active { transform: none; }
+  .m :is(.m-primary, .m-secondary, .m-danger, .m-chip, .m-seg-btn, .m-settings-group .density-control button, .m-share-segment label, .m-share-actions button, .m-share-chip, .set-toggle input, .m-unlock input, .m-share-custom) { transition: none !important; }
 }
 
 /* --- The viewer ---------------------------------------------------------- */
@@ -1371,41 +1400,108 @@ body.m {
 /* The share sheet: a screen of its own, because sending a photograph out is an
    action rather than a fact about it, and because the card is looked at before
    it goes. The canvas is the card — the same drawing that gets encoded. */
-.m .m-share-sheet { display: flex; flex-direction: column; gap: 14px; max-height: 82dvh; }
-.m .m-share-title { margin: 2px 0 0; font-size: 17px; font-weight: 650; }
+.m .m-share-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  max-height: 82dvh;
+  overflow: hidden;
+  padding: 0;
+}
+.m .m-share-sheet .m-sheet-handle {
+  flex: none;
+  position: relative;
+  margin: 0;
+  height: 20px;
+  background: transparent;
+}
+.m .m-share-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px var(--gutter) 10px;
+}
+.m .m-share-footer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px var(--gutter) calc(var(--safe-bottom) + 12px);
+  border-top: 1px solid var(--fluent-divider);
+  background: var(--fluent-card-bg);
+}
+.m .m-share-title { margin: 0; font-size: 17px; font-weight: 650; }
 .m .m-share-preview {
+  position: relative;
   display: grid;
   place-items: center;
-  min-height: 120px;
+  min-height: 140px;
+  padding: 8px;
+  flex: 0 0 auto;
   background: var(--fluent-row-bg);
   border: 1px solid var(--fluent-card-border);
   border-radius: 8px;
   overflow: hidden;
+  transition: background-color .2s ease;
 }
-.m .m-share-canvas { display: block; max-width: 100%; max-height: 46dvh; }
-/* The preview is fixed to its own height: as a flex item it would otherwise be
-   squeezed by the switches below it and the canvas would spill out of the box
-   (measured: 74px of overhang at 806px viewport height). */
-.m .m-share-preview { flex: 0 0 auto; }
-.m .m-share-canvas { max-height: 38dvh; }
+.m .m-share-preview > * { grid-area: 1 / 1; }
+.m .m-share-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 32dvh;
+  border-radius: 4px;
+  transition: opacity .18s ease;
+}
+.m .m-share-preview.is-loading { animation: m-share-pulse 1.4s ease-in-out infinite; }
+.m .m-share-preview.is-loading .m-share-canvas { opacity: 0; }
+.m .m-share-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+.m .m-share-state[hidden] { display: none; }
+.m .m-share-state::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  flex: none;
+  box-sizing: border-box;
+  border: 2px solid var(--fluent-control-border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: m-share-spin .8s linear infinite;
+}
+.m .m-share-preview:not(.is-loading) .m-share-state::before { display: none; }
+.m .m-share-preview.is-failed .m-share-state { color: var(--fluent-danger-fg); }
+@keyframes m-share-spin { to { transform: rotate(360deg); } }
+@keyframes m-share-pulse {
+  0%, 100% { background-color: var(--fluent-row-bg); }
+  50% { background-color: var(--fluent-control-hover); }
+}
 /* `label` is a flex box, so the `hidden` attribute alone does not hide it. */
 .m .m-share-segment label[hidden] { display: none; }
-.m .m-share-state { margin: -6px 0 0; font-size: 13px; color: var(--text-secondary); text-align: center; }
-.m .m-share-state[hidden] { display: none; }
 .m .m-share-switches {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-  gap: 0 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
-/* Radio groups are the desktop segmented track: 6px frame, hairline border,
-   raised neutral selected segment — no accent-outlined pills. */
 .m .m-share-segment {
   display: flex;
   gap: 2px;
   margin: 0;
-  padding: 2px;
-  border: 1px solid var(--fluent-card-border);
-  border-radius: 6px;
+  padding: 3px;
+  border: none;
+  border-radius: 9px;
   background: var(--fluent-segment-track);
 }
 .m .m-share-segment label {
@@ -1416,22 +1512,21 @@ body.m {
   justify-content: center;
   min-height: 44px;
   padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: 4px;
+  border: none;
+  border-radius: 7px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--fluent-segment-muted);
   font-size: 14px;
   font-weight: 500;
-  transition: background-color .12s, border-color .12s, color .12s;
+  transition: background-color .12s, color .12s;
 }
-.m .m-share-segment label:hover { color: var(--text); background: var(--fluent-row-bg); }
+.m .m-share-segment label:hover { color: var(--fluent-segment-fg); }
 .m .m-share-segment label:has(input:focus-visible) { outline: 2px solid var(--fluent-focus); outline-offset: 1px; }
 .m .m-share-segment label:has(input:checked) {
-  border-color: var(--fluent-card-border);
   background: var(--fluent-segment-selected);
-  color: var(--text);
+  color: var(--fluent-segment-fg);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .12);
+  box-shadow: var(--fluent-segment-shadow);
 }
 .m .m-share-segment input { position: absolute; opacity: 0; pointer-events: none; }
 /* The custom caption input: same WinUI TextBox surface as every other field. */
@@ -1459,17 +1554,39 @@ body.m {
   box-shadow: none;
 }
 .m .m-share-custom[hidden] { display: none; }
-/* Card switches ride the desktop `.set-check.set-toggle` paint; the label row
-   stays a full 44px touch target. */
-.m .m-share-switch {
+/* The card text layers are compact selectable pills, so the preview and the
+   primary Share action both fit without a wall of switches. */
+.m .m-share-chip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-height: 44px;
-  gap: 12px;
-  justify-content: space-between;
-  font-size: 14px;
-  line-height: 1.4;
-  color: var(--text);
+  padding: 0 8px;
+  border: 1px solid var(--fluent-control-border);
+  border-top-color: var(--fluent-control-border-top);
+  border-radius: 999px;
+  background: var(--fluent-control-bg);
+  color: var(--fluent-segment-muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color .12s, border-color .12s, color .12s;
 }
-.m .m-share-switch > span { padding-top: 0; }
+.m .m-share-chip:hover { background: var(--fluent-control-hover); color: var(--fluent-segment-fg); }
+.m .m-share-chip:has(input:focus-visible) { outline: 2px solid var(--fluent-focus); outline-offset: 2px; }
+.m .m-share-chip:has(input:checked) {
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--fluent-card-bg));
+  color: var(--accent);
+  font-weight: 600;
+}
+.m .m-share-chip input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.m .m-share-chip > span { display: inline-flex; align-items: center; gap: 4px; }
+.m .m-share-chip > span::before { content: "✓"; font-size: 12px; line-height: 1; opacity: 0; }
+.m .m-share-chip:has(input:checked) > span::before { opacity: 1; }
 .m .m-share-actions { display: flex; flex-direction: column; gap: 10px; }
 .m .m-share-actions button { width: 100%; }
 .m .m-share-actions button:active { transform: scale(.985); }

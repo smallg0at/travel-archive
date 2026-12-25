@@ -10,6 +10,7 @@ import { ui } from "../i18n";
 import { openDate } from "./day";
 import { go } from "./router";
 import { openViewer } from "./viewer";
+import { cacheButtonState } from "./cacheButton";
 import { note, pageBar, screen } from "./ui";
 import { isNative } from "./native";
 import { allowDevicePhotos, deviceLibrarySize, deviceStatus } from "./devicePhotos";
@@ -106,8 +107,12 @@ function devicePhotosRow(): HTMLElement {
  */
 function screenCaptionsGroup(): HTMLElement {
   const section = group(ui.mobile.screens);
-  const state = row(ui.generate.screensOnDevice, "…");
+  const badge = el<HTMLSpanElement>(`<span class="m-setting-badge is-locked"></span>`);
+  const state = row(ui.generate.screensOnDevice, badge);
   section.body.appendChild(state);
+  const countLine = Object.assign(document.createElement("p"), { className: "m-note m-screen-count" });
+  countLine.hidden = true;
+  section.body.appendChild(countLine);
   section.body.appendChild(Object.assign(document.createElement("p"), { className: "m-note", textContent: ui.mobile.screensWhy }));
 
   const actions = el<HTMLDivElement>(`<div class="m-unlock-actions"></div>`);
@@ -153,21 +158,29 @@ function screenCaptionsGroup(): HTMLElement {
   forgetBox.append(forgetNote, forgetActions);
   section.body.appendChild(forgetBox);
 
-  const value = state.querySelector(".m-setting-value")!;
+  const value = badge;
   /** The form is open; its own button is the only one, so the row's is hidden. */
   let asking = false;
   /** The inline Forget confirmation is open. */
   let confirming = false;
   const paint = (): void => {
     const s = screenCaptionsState();
+    value.className = "m-setting-badge";
+    countLine.hidden = true;
     if (s.status === "ready") {
-      value.textContent = ui.generate.screensOnDeviceCount(screenCaptionsCount());
+      value.textContent = ui.generate.screensUnlockedBadge;
+      value.classList.add("is-unlocked");
+      countLine.textContent = ui.generate.screensOnDeviceCount(screenCaptionsCount());
+      countLine.hidden = false;
     } else if (s.status === "unavailable") {
       value.textContent = ui.generate.screensNoCrypto;
+      value.className = "m-setting-value";
     } else if (s.status === "failed") {
       value.textContent = screenErrorText({ error: s.error.message, code: s.error.code, params: s.error.params });
+      value.className = "m-setting-value";
     } else {
-      value.textContent = ui.generate.screensLocked;
+      value.textContent = ui.generate.screensLockedBadge;
+      value.classList.add("is-locked");
     }
     const open = s.status === "ready";
     unlock.hidden = asking || open || s.status === "unavailable";
@@ -290,14 +303,27 @@ export function renderSettings(): HTMLElement {
   const total = allMonths().length;
   const kept = row(ui.mobile.offlineKept, "…");
   offline.body.appendChild(kept);
+  let keptMonths = -1;
+  let caching = false;
+  const download = el<HTMLButtonElement>(`<button type="button" class="m-primary m-offline-cache"></button>`);
+  const paintDownload = () => {
+    const state = cacheButtonState(keptMonths, total, caching);
+    download.classList.toggle("m-primary", !state.secondary);
+    download.classList.toggle("m-secondary", state.secondary);
+    download.disabled = state.disabled;
+    download.textContent = state.complete ? ui.mobile.cacheAllDone : ui.mobile.cacheNow;
+  };
   const refreshKept = () =>
-    void keptStats()
+    keptStats()
       .then(({ months, bytes }) => {
+        keptMonths = months;
         const sizeText = bytes ? ` · ${ui.mobile.cacheBytes((bytes / 1e6).toFixed(1))}` : "";
         kept.querySelector(".m-setting-value")!.textContent = ui.mobile.cacheMonths(months, total) + sizeText;
+        paintDownload();
       })
       .catch(() => {});
-  refreshKept();
+  paintDownload();
+  void refreshKept();
 
   const autoRow = el<HTMLLabelElement>(`<label class="m-setting m-setting-switch set-check set-toggle"></label>`);
   const auto = document.createElement("input");
@@ -308,14 +334,16 @@ export function renderSettings(): HTMLElement {
   autoRow.append(auto, autoLabel);
   offline.body.appendChild(autoRow);
 
-  const download = el<HTMLButtonElement>(`<button type="button" class="m-primary"></button>`);
-  download.textContent = ui.mobile.cacheNow;
   download.addEventListener("click", () => {
-    download.disabled = true;
-    void cacheAllNow(allMonths()).finally(() => {
-      download.disabled = false;
-      refreshKept();
-    });
+    caching = true;
+    paintDownload();
+    void cacheAllNow(allMonths())
+      .then(() => refreshKept())
+      .catch(() => {})
+      .finally(() => {
+        caching = false;
+        paintDownload();
+      });
   });
   offline.body.appendChild(download);
   offline.body.appendChild(Object.assign(document.createElement("p"), { className: "m-note", textContent: ui.mobile.autoCacheWhy }));

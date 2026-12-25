@@ -92,15 +92,18 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
       <section class="m-viewer-sheet" hidden><div class="m-sheet-handle"></div><div class="m-viewer-sheet-body"></div></section>
       <section class="m-viewer-sheet m-share-sheet" hidden>
         <div class="m-sheet-handle"></div>
-        <h2 class="m-share-title"></h2>
-        <div class="m-share-segment m-share-styles" role="radiogroup"></div>
-        <div class="m-share-preview"><canvas class="m-share-canvas"></canvas></div>
-        <p class="m-share-state"></p>
-        <div class="m-share-segment m-share-sources" role="radiogroup"></div>
-        <textarea class="m-share-custom" rows="2" hidden></textarea>
-        <div class="m-share-switches"></div>
-        <div class="m-share-actions"></div>
-        <p class="m-share-progress" hidden><span class="m-share-progress-text"></span><button type="button" class="m-secondary m-share-cancel"></button></p>
+        <div class="m-share-body">
+          <h2 class="m-share-title"></h2>
+          <div class="m-share-segment m-share-styles" role="radiogroup"></div>
+          <div class="m-share-preview"><canvas class="m-share-canvas"></canvas><p class="m-share-state" hidden></p></div>
+          <div class="m-share-segment m-share-sources" role="radiogroup"></div>
+          <textarea class="m-share-custom" rows="2" hidden></textarea>
+          <div class="m-share-switches"></div>
+        </div>
+        <div class="m-share-footer">
+          <p class="m-share-progress" hidden><span class="m-share-progress-text"></span><button type="button" class="m-secondary m-share-cancel"></button></p>
+          <div class="m-share-actions"></div>
+        </div>
       </section>
     </div>
   `);
@@ -111,6 +114,8 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
   const sheetBody = root.querySelector<HTMLElement>(".m-viewer-sheet-body")!;
   const hd = root.querySelector<HTMLButtonElement>(".m-viewer-hd")!;
   const shareSheet = root.querySelector<HTMLElement>(".m-share-sheet")!;
+  const shareBody = root.querySelector<HTMLElement>(".m-share-body")!;
+  const sharePreview = root.querySelector<HTMLElement>(".m-share-preview")!;
   const shareCanvas = root.querySelector<HTMLCanvasElement>(".m-share-canvas")!;
   const shareState = root.querySelector<HTMLElement>(".m-share-state")!;
   const shareSwitches = root.querySelector<HTMLElement>(".m-share-switches")!;
@@ -422,7 +427,7 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
     ["place", ui.mobile.cardPlace],
   ];
   for (const [key, label] of switchRows) {
-    const row = el<HTMLLabelElement>(`<label class="m-share-switch set-check set-toggle"><input type="checkbox" /><span></span></label>`);
+    const row = el<HTMLLabelElement>(`<label class="m-share-chip"><input type="checkbox" /><span></span></label>`);
     const input = row.querySelector("input")!;
     input.checked = cardOptions[key];
     row.querySelector("span")!.textContent = label;
@@ -480,6 +485,8 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
     if (cardSource?.index !== index) {
       cardSource?.bitmap.close();
       cardSource = null;
+      sharePreview.classList.remove("is-failed");
+      sharePreview.classList.add("is-loading");
       shareState.textContent = ui.mobile.shareLoading;
       shareState.hidden = false;
       try {
@@ -491,12 +498,17 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
         cardSource = { bitmap, index };
       } catch (error) {
         console.error("Card preview failed:", error);
-        if (token === previewToken) shareState.textContent = ui.mobile.shareFailed;
+        if (token === previewToken) {
+          sharePreview.classList.remove("is-loading");
+          sharePreview.classList.add("is-failed");
+          shareState.textContent = ui.mobile.shareFailed;
+        }
         return;
       }
       if (token !== previewToken) return;
       shareState.textContent = "";
       shareState.hidden = true;
+      sharePreview.classList.remove("is-loading");
     }
     await ensureCardFont();
     if (token !== previewToken) return;
@@ -582,7 +594,7 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
     if (!sheet.hidden) void closeSheet();
     setSharing(false);
     shareSheet.hidden = false;
-    shareSheet.scrollTop = 0;
+    shareBody.scrollTop = 0;
     void refreshCard();
     openLayer(hideShare, { nested: true });
   };
@@ -648,12 +660,12 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
   // Drag down to close — only from the top of the sheet's own scroll, so a
   // long transcription still scrolls back up rather than closing. Both sheets,
   // the same gesture.
-  const draggable = (node: HTMLElement, close: () => Promise<void>) => {
+  const draggable = (node: HTMLElement, close: () => Promise<void>, scrollNode: HTMLElement = node) => {
     let drag: { y: number; dy: number } | null = null;
     node.addEventListener(
       "touchstart",
       (event) => {
-        drag = node.scrollTop <= 0 && event.touches.length === 1 ? { y: event.touches[0].clientY, dy: 0 } : null;
+        drag = scrollNode.scrollTop <= 0 && event.touches.length === 1 ? { y: event.touches[0].clientY, dy: 0 } : null;
       },
       { passive: true },
     );
@@ -684,7 +696,7 @@ export function openViewer(photos: PhotoRecord[], start: number, context?: CardC
     });
   };
   draggable(sheet, closeSheet);
-  draggable(shareSheet, closeShare);
+  draggable(shareSheet, closeShare, shareBody);
 
   root.querySelector(".m-viewer-close")!.addEventListener("click", async () => {
     if (!shareSheet.hidden) await closeShare();
