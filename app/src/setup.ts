@@ -491,7 +491,10 @@ export function showSetup(opts: { onDone: () => void }): void {
           state.scan.stop?.();
           state.scan.stop = null;
           if (update.status === "failed") {
-            state.scan.error = update.error ?? ui.setup.localScanFailed;
+            state.scan.error =
+              update.error?.startsWith("Local scan incomplete")
+                ? ui.setup.localScanIncomplete
+                : (update.error ?? ui.setup.localScanFailed);
           } else {
             const result = update.result ?? {};
             state.scan.photos = typeof result.indexed === "number" ? result.indexed : 0;

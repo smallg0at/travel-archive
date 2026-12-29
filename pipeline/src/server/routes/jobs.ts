@@ -137,7 +137,17 @@ export const jobRoutes = (ctx: RouteContext): Route[] => {
             onProgress,
             signal,
           );
-          if (outcome.complete && !signal.aborted) await markFullScan(source.sourceId);
+          if (signal.aborted) return outcome.result;
+          if (!outcome.complete) {
+            const reasons: string[] = [];
+            if (outcome.result.failed) reasons.push(`${outcome.result.failed} file(s) could not be read`);
+            if (outcome.result.undated) reasons.push(`${outcome.result.undated} file(s) had no recoverable date`);
+            const detail = reasons.length ? reasons.join(", ") : "the source could not be read in full";
+            throw new Error(
+              `Local scan incomplete: ${detail}. Existing photos were kept; reconnect the drive and run the scan again.`,
+            );
+          }
+          await markFullScan(source.sourceId);
           return outcome.result;
         },
       });

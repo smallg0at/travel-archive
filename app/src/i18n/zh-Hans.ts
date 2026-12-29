@@ -273,6 +273,7 @@ export const zhHans: Messages = {
     localScanTitle: "正在建立本地索引",
     localScanStarting: "正在开始扫描本地照片...",
     localScanFailed: "本地扫描失败",
+    localScanIncomplete: "本地扫描未完成。请重新连接磁盘或检查文件夹后重试，已写入的索引会保留。",
     localScanDone: (photos, months) => `本地索引已建立：${num(photos)} 张照片，${num(months)} 个月`,
     localCompletionFailed: (reason) => `保存设置完成状态失败：${reason}`,
     signTitle: "连接 OneDrive",

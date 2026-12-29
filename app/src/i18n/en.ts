@@ -286,6 +286,8 @@ export const en = {
     localScanTitle: "Building the local index",
     localScanStarting: "Starting the local scan...",
     localScanFailed: "The local scan failed",
+    localScanIncomplete:
+      "The local scan did not finish. Reconnect the drive or check the folder, then try again. Photos already indexed are kept.",
     localScanDone: (photos: number, months: number) =>
       `Local index ready: ${num(photos)} photos, ${num(months)} ${months === 1 ? "month" : "months"}`,
     localCompletionFailed: (reason: string) => `Could not save setup completion: ${reason}`,

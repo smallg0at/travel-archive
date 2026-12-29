@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readRegistry, registerSource } from "../src/localSources.js";
@@ -214,5 +214,38 @@ describe("POST /jobs/local-scan", () => {
       confirmExternalAi: false,
     });
     expect(translateUnconfirmed.status).toBe(428);
+
+    // A scan that loses its drive mid-way is not a successful scan, even
+    // though the records already fingerprinted are kept in the host index.
+    const partialDir = join(volume, "partial");
+    await mkdir(join(partialDir, "2025-05"), { recursive: true });
+    await writeFile(join(partialDir, "2025-05", "IMG_20250512_143022.jpg"), "dated fixture bytes");
+    // A link is deliberately not traversed: the directory walk is incomplete
+    // even though the ordinary photo above can still be fingerprinted.
+    await symlink(volume, join(partialDir, "linked-dir"), process.platform === "win32" ? "junction" : "dir");
+    const partialSource = await registerSource({
+      volumeRoot: volume,
+      relativeDir: "partial",
+      label: "Partial source",
+    });
+    const partialAccepted = await call(all, "/jobs/local-scan", LOCAL, {
+      sourceId: partialSource.sourceId,
+      volumeRoots: [volume],
+      mode: "full",
+    });
+    expect(partialAccepted.status).toBe(202);
+    const partialJobId = (JSON.parse(partialAccepted.body) as { id: string }).id;
+    await expect(waitForTerminal(partialJobId, jobsApi)).rejects.toThrow(/Local scan incomplete/);
+    const partialJob = jobsApi.getJob(partialJobId);
+    expect(partialJob?.status).toBe("failed");
+    expect(partialJob?.error).toContain("Local scan incomplete");
+    expect(partialJob?.error).toContain("could not be read in full");
+    expect(partialJob?.error).toContain("Existing photos were kept");
+    expect(partialJob?.result).toBeNull();
+    expect(
+      existsSync(join(home, "data", "local", "sources", partialSource.sourceId, "photos", "2025-05.json")),
+    ).toBe(true);
+    const partialRegistry = await readRegistry();
+    expect(partialRegistry.sources.find((s) => s.sourceId === partialSource.sourceId)?.lastFullScanAt).toBeNull();
   }, 20_000);
 });
