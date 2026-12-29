@@ -137,8 +137,6 @@ function conflictBlock(status: SyncStatus, rerun: (r: ConflictChoice) => void): 
   return box;
 }
 
-let refreshTimer: ReturnType<typeof setInterval> | null = null;
-
 /**
  * Where the page keeps its live state.
  *
@@ -239,10 +237,8 @@ async function refreshStatus(): Promise<void> {
   }
 }
 
-/** Stops the panel's polling. Called when the view changes. */
+/** Stops the panel's live job subscriptions. Called when the view changes. */
 export function releaseSettings(): void {
-  if (refreshTimer) clearInterval(refreshTimer);
-  refreshTimer = null;
   updaters.length = 0;
   archiveUpdaters.length = 0;
   for (const stop of watchers.splice(0)) stop();
@@ -421,14 +417,9 @@ export async function showSettings(): Promise<void> {
   frag.appendChild(settingsLayout(groups, sync));
   content.replaceChildren(frag);
 
-  void refreshStatus();
-
-  // The status changes underneath while a sync runs; a page showing "Behind"
-  // after it finished would be worse than no page.
-  refreshTimer = setInterval(() => {
-    if (!document.querySelector(".set-section")) return releaseSettings();
-    void refreshStatus();
-  }, 5000);
+  // Do not contact OneDrive just because Settings opened (or on a timer).
+  // The cached status above is what this visit starts with; Check now and
+  // Sync now are the explicit triggers for a fresh answer.
 }
 
 function applyState(node: HTMLElement, status: SyncStatus): void {
@@ -1551,8 +1542,9 @@ function syncSection(status: SyncStatus): HTMLElement {
   body.appendChild(state);
 
   // A stale answer is labelled rather than silently presented as current: it is
-  // the last state measured, not one just confirmed against OneDrive.
-  const checking = el<HTMLParagraphElement>(`<p class="set-note">${ui.settings.checkingOneDrive}</p>`);
+  // the last state saved on disk. Nothing fetches OneDrive until the reader
+  // presses Check now or Sync now.
+  const checking = el<HTMLParagraphElement>(`<p class="set-note">${ui.settings.syncCachedNote}</p>`);
   checking.hidden = !status.stale;
   body.appendChild(checking);
 

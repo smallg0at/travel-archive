@@ -838,6 +838,7 @@ export const zhHans: Messages = {
 
     sync: "同步",
     checkingOneDrive: "正在检查 OneDrive",
+    syncCachedNote: "当前显示上次保存的状态，点击“立即检查”再向 OneDrive 核对。",
     lastChecked: "上次检查",
     lastSynced: "上次同步",
     checkNow: "立即检查",

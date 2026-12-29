@@ -877,6 +877,7 @@ export const en = {
 
     sync: "Sync",
     checkingOneDrive: "Checking OneDrive",
+    syncCachedNote: "Showing the last saved status. Choose Check now to verify with OneDrive.",
     lastChecked: "Last checked",
     lastSynced: "Last synced",
     checkNow: "Check now",

@@ -4,6 +4,7 @@ import { fetchItemMeta } from "../graph.js";
 import { downloadMetadataJson } from "../graph.js";
 import { env } from "../env.js";
 import { withArchiveLock } from "../lock.js";
+import { adoptPhotosFolderFromArchive } from "../archivePhotosFolder.js";
 import { dataFile } from "../paths.js";
 import { markSynced, pins, readSync, writeSync } from "../syncStore.js";
 import { cacheStats, pathFor, thumbSize, type ThumbSize } from "../thumbStore.js";
@@ -502,6 +503,21 @@ export async function runSync(
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, missing.length) }, worker));
+    }
+  }
+
+  // A synced archive records the real OneDrive photo root on every photo.
+  // Only an explicit sync adopts it, and only when the configured folder is
+  // missing; opening Settings never changes it or starts a sync.
+  if (!opts.checkOnly && !signal?.aborted) {
+    const token = await getCachedAccessToken();
+    if (token) {
+      try {
+        const adopted = await adoptPhotosFolderFromArchive(token);
+        if (adopted) onProgress({ message: `Photo folder set to ${adopted} from the archive.` });
+      } catch (err) {
+        console.warn(`  photo folder discovery skipped: ${(err as Error).message}`);
+      }
     }
   }
 
