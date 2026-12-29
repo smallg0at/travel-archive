@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { isAbsolute } from "node:path";
 
 /** Enumeration is only called by explicit source operations, never `/health`. */
 export const VOLUME_ENUM_TIMEOUT_MS = 4_000;
@@ -9,7 +8,9 @@ export function parseWindowsVolumeRoots(output: string): string[] {
   const roots = new Map<string, string>();
   for (const raw of output.split(/\r?\n/)) {
     const value = raw.trim().replace(/\//g, "\\");
-    if (!/^[A-Za-z]:\\$/.test(value) || !isAbsolute(value)) continue;
+    // Drive-root syntax is checked directly: `path.isAbsolute` follows the
+    // host platform, so on CI (Linux) it rejected every Windows drive root.
+    if (!/^[A-Za-z]:\\$/.test(value)) continue;
     const root = `${value[0].toUpperCase()}:\\`;
     roots.set(root.toLowerCase(), root);
   }
