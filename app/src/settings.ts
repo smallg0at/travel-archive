@@ -377,10 +377,9 @@ export async function showSettings(): Promise<void> {
               },
               cleanup: (stop) => watchers.push(stop),
             }),
-            backgroundSection(),
           ];
         }
-        return [photosFolderSection(), scanSection(sync), syncSection(sync), backgroundSection()];
+        return [photosFolderSection(), scanSection(sync), syncSection(sync)];
       },
     },
     {
@@ -410,7 +409,11 @@ export async function showSettings(): Promise<void> {
       // GeoNames is CC BY 4.0, which asks for credit "as suitable for your
       // medium". Natural Earth is public domain and needs none, but naming it
       // costs a line.
-      build: () => [appearanceSection(), aboutSection(archive)],
+      build: () => [
+        appearanceSection(),
+        writable ? backgroundSection() : null,
+        aboutSection(archive),
+      ],
     },
   ].filter((group) => writable || group.id === "archive" || group.id === "app");
 
