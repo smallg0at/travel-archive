@@ -170,6 +170,11 @@ let localJobRunning: () => boolean = () => false;
 
 export function startSyncChecks(busy: () => boolean): void {
   localJobRunning = busy;
+  // A local-only library has neither an account token nor a OneDrive scan to
+  // keep in step. Timers stay quiet; connecting OneDrive from Settings makes
+  // them relevant again without turning the connection itself into a job.
+  const oneDriveConfigured = async (state: { lastScanAt: string | null }): Promise<boolean> =>
+    Boolean(state.lastScanAt) || Boolean(await getCachedAccessToken());
   const check = async (why: string) => {
     if (busy()) return;
     try {
@@ -179,13 +184,18 @@ export function startSyncChecks(busy: () => boolean): void {
     }
   };
   setTimeout(() => {
-    void readSync().then((state) => (state.autoSyncOnLaunch ? check("on start") : undefined));
+    void readSync().then(async (state) => {
+      if (!state.autoSyncOnLaunch || !(await oneDriveConfigured(state))) return;
+      await check("on start");
+    });
   }, 20_000);
   setInterval(() => {
-    void readSync().then((state) => {
+    void readSync().then(async (state) => {
       if (state.intervalMinutes <= 0) return;
       const since = state.checkedAt ? Date.now() - Date.parse(state.checkedAt) : Number.POSITIVE_INFINITY;
-      if (since >= state.intervalMinutes * 60_000) return check(`every ${state.intervalMinutes} min`);
+      if (since < state.intervalMinutes * 60_000) return;
+      if (!(await oneDriveConfigured(state))) return;
+      await check(`every ${state.intervalMinutes} min`);
     });
   }, 60_000);
 }

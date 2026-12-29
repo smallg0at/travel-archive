@@ -5,6 +5,8 @@ import type { LocalSourceOption } from "./backend";
 const STORAGE_KEY = "archive-source-selection";
 const listeners = new Set<(selection: ArchiveSourceSelection) => void>();
 let localSources: LocalSourceOption[] = [];
+/** Known from `/oobe` or `/health`; true until an older/absent server says otherwise. */
+let oneDriveAvailable = true;
 
 function storedKey(): string {
   try {
@@ -14,9 +16,24 @@ function storedKey(): string {
   }
 }
 
+function persistKey(selection: ArchiveSourceSelection): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, archiveSourceKey(selection));
+  } catch {
+    // The session selection is still safe if storage is unavailable.
+  }
+}
+
+function defaultSelection(): ArchiveSourceSelection {
+  if (!oneDriveAvailable && localSources.length > 0) {
+    return { kind: "local", sourceId: localSources[0].sourceId };
+  }
+  return { kind: "onedrive" };
+}
+
 function parseKey(key: string): ArchiveSourceSelection | null {
-  if (key === "onedrive") return { kind: "onedrive" };
-  if (key === "all" && localSources.length > 0) return { kind: "all" };
+  if (key === "onedrive") return oneDriveAvailable ? { kind: "onedrive" } : null;
+  if (key === "all" && oneDriveAvailable && localSources.length > 0) return { kind: "all" };
   if (key.startsWith("local:")) {
     const sourceId = key.slice("local:".length);
     if (localSources.some((source) => source.sourceId === sourceId)) return { kind: "local", sourceId };
@@ -24,7 +41,31 @@ function parseKey(key: string): ArchiveSourceSelection | null {
   return null;
 }
 
-let selected: ArchiveSourceSelection = parseKey(storedKey()) ?? { kind: "onedrive" };
+function emit(selection: ArchiveSourceSelection): void {
+  for (const listener of listeners) listener(selection);
+}
+
+let selected: ArchiveSourceSelection = parseKey(storedKey()) ?? defaultSelection();
+
+export function isOneDriveAvailable(): boolean {
+  return oneDriveAvailable;
+}
+
+/**
+ * Updates whether OneDrive can be offered at all. A local-only install keeps
+ * its chosen local source when OneDrive later arrives; adding OneDrive never
+ * switches the reader away from the library they are looking at.
+ */
+export function setOneDriveAvailability(available: boolean): boolean {
+  if (oneDriveAvailable === available) return false;
+  const before = archiveSourceKey(selected);
+  oneDriveAvailable = available;
+  selected = parseKey(before) ?? parseKey(storedKey()) ?? defaultSelection();
+  if (archiveSourceKey(selected) !== storedKey()) persistKey(selected);
+  const changed = archiveSourceKey(selected) !== before;
+  if (changed) emit(selected);
+  return changed;
+}
 
 export function archiveSourceKey(selection: ArchiveSourceSelection = selected): string {
   if (selection.kind === "onedrive") return "onedrive";
@@ -65,16 +106,10 @@ export function setLocalSourceOptions(sources: LocalSourceOption[] | null): bool
   localSources = [...sources];
   const preferred = parseKey(storedKey());
   if (preferred) selected = preferred;
-  else if (!parseKey(before)) {
-    selected = { kind: "onedrive" };
-    try {
-      localStorage.setItem(STORAGE_KEY, "onedrive");
-    } catch {
-      // The session selection is still safe if storage is unavailable.
-    }
-  }
+  else if (!parseKey(before)) selected = defaultSelection();
+  if (archiveSourceKey(selected) !== storedKey()) persistKey(selected);
   const changed = archiveSourceKey(selected) !== before;
-  if (changed) for (const listener of listeners) listener(selected);
+  if (changed) emit(selected);
   return changed;
 }
 
@@ -83,12 +118,8 @@ export function selectArchiveSource(key: string): boolean {
   const next = parseKey(key);
   if (!next || archiveSourceKey(next) === archiveSourceKey(selected)) return false;
   selected = next;
-  try {
-    localStorage.setItem(STORAGE_KEY, archiveSourceKey(next));
-  } catch {
-    // The source change still applies to this session.
-  }
-  for (const listener of listeners) listener(selected);
+  persistKey(next);
+  emit(selected);
   return true;
 }
 

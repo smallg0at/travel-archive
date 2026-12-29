@@ -142,6 +142,9 @@ async function scanIfDue(): Promise<void> {
     // escape link is gone), every fresh archive comes back to page 4, and
     // page 4 sets `lastScanAt` — so waiting here costs nothing.
     if (!lastScanAt) {
+      // A local-only library has no OneDrive folder to scan on a timer and no
+      // first-scan waiting; stay silent rather than logging every check.
+      if (!(await getCachedAccessToken())) return;
       console.log("scan check: first scan not run yet — waiting for setup to finish");
       return;
     }

@@ -45,4 +45,18 @@ describe("oobe store", () => {
     const again = await import("../src/oobeStore.js");
     await expect(again.readOobe()).resolves.toEqual({ photosFolderValidatedAt: "2026-10-08T00:00:00.000Z" });
   });
+
+  it("records local setup completion separately from a OneDrive folder confirmation", async () => {
+    const { vi } = await import("vitest");
+    vi.resetModules();
+    const fresh = await import("../src/oobeStore.js");
+    await fresh.writeOobe({ setupCompletedAt: "2026-12-29T04:30:00.000Z", setupMode: "local" });
+
+    vi.resetModules();
+    const again = await import("../src/oobeStore.js");
+    await expect(again.readOobe()).resolves.toMatchObject({
+      setupCompletedAt: "2026-12-29T04:30:00.000Z",
+      setupMode: "local",
+    });
+  });
 });

@@ -474,3 +474,58 @@ No wizard dots, no illustrations, no welcome copy, no feature tour, no phone
 screens, no native dialogs, no second question about a folder that probes
 green, and no privacy policy (see below) — the archive itself is the reward
 screen, and the setup's job is to be finished and forgotten.
+
+### 2026-12-29 Local-only first (source-first setup and manual OneDrive)
+
+The wizard no longer assumes OneDrive is the first source. Page 1 asks
+Language and "Where are your photos?" with two choices: OneDrive or a folder on
+this PC or a USB drive. Choosing a local folder goes straight to a local source
+form (path + optional name, with the same check-then-confirm flow as Settings:
+plain folder registers, an existing `.travel-archive` mirror imports or syncs
+after confirmation) and never requests a Microsoft sign-in. The old optional
+add-local-source panel remains only on the OneDrive path after the scan/sync.
+
+Server:
+- `pipeline/src/oobeStore.ts` `OobeFile` adds `setupCompletedAt` and
+  `setupMode: "onedrive" | "local"`. Local setup has its own completion record;
+  it does not borrow OneDrive's `sync.json.lastScanAt`.
+- `POST /oobe/complete {mode}` (loopback only) records completion; it never
+  starts work. `GET /oobe` adds `setupComplete`, `setupCompletedAt`,
+  `setupMode` and `oneDriveAvailable` (signed-in account or an existing OneDrive
+  scan). `GET /health` adds the same `oneDriveAvailable` flag for fast startup.
+- Background sync checks skip silently when there is neither an account token
+  nor a OneDrive scan record (`pipeline/src/jobs/sync.ts`), and the automatic
+  scan check no longer logs a first-scan waiting line for a local-only library
+  (`pipeline/src/server/background.ts`).
+
+App:
+- `app/src/setup.ts` is source-first. Local page 2 checks the folder before
+  writing anything, confirms registration/import/sync in place, and stores the
+  new source id for this tab. Page 3 is the same optional AI page. Local page 4
+  starts an explicit local scan, shows its progress, reports
+  `photos / months` from the job result, records `setupComplete(local)` and
+  then offers "Open the archive". Refresh/back preserves the branch and resumes
+  step 4.
+- `app/src/archiveSource.ts` tracks `oneDriveAvailable`. A local-only install
+  defaults to the first local source, hides OneDrive and All from the titlebar
+  source menu, and keeps a local selection if OneDrive is connected later.
+- Settings → OneDrive (`app/src/oneDriveConnect.ts`) shows a "Not connected"
+  card with "Connect OneDrive" when no account is signed in. It reuses the
+  server device-code flow and shows the code inline. After sign-in it either
+  offers "Sync existing archive" (no rescan) or shows the OneDrive folder panel
+  and an explicit "Start first scan" button. Folder, scan and sync controls are
+  only rendered once signed in. Connecting does not switch the active source.
+- Settings → Archive shows local index totals instead of "not signed in" when
+  the machine is using a local-only library.
+
+Verified in an isolated `ARCHIVE_HOME` + empty userData: page 1 shows both
+choices with no sign-in wall; local check leaves `/sources/local` empty until
+Confirm; scan completion writes `setupCompletedAt` / `setupMode=local`; reload
+skips the wizard; source menu contains only the local source and Manage; the
+OneDrive settings card shows Not connected, then a live device code after
+clicking Connect. Screenshots: `private/ui-oobe-local-step1.png`,
+`ui-oobe-local-step1-selected.png`, `ui-oobe-local-step2-preview.png`,
+`ui-oobe-local-step3-ai.png`, `ui-oobe-local-step4-done.png`,
+`ui-oobe-local-home.png`, `ui-oobe-local-home-reloaded.png`,
+`ui-oobe-local-source-menu.png`, `ui-oobe-local-settings-sync.png`,
+`ui-oobe-local-settings-archive.png`, `ui-oobe-local-connect-code.png`.

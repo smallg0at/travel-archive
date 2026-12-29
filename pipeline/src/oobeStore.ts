@@ -17,9 +17,19 @@ import { dataDir, dataFile } from "./paths.js";
 
 const FILE = "oobe.json";
 
+export type SetupMode = "onedrive" | "local";
+
 export interface OobeFile {
   /** ISO timestamp of the folder confirmation, or unset when none happened. */
   photosFolderValidatedAt?: string;
+  /**
+   * ISO timestamp when the first-run wizard finished for this machine. Local
+   * libraries have no OneDrive scan timestamp, so setup needs its own record
+   * instead of inferring completion from `sync.json`.
+   */
+  setupCompletedAt?: string;
+  /** Which path the wizard completed; informational, never a gate. */
+  setupMode?: SetupMode;
 }
 
 let cached: OobeFile | null = null;

@@ -1,17 +1,13 @@
 /**
- * First-run setup — the four-page wizard from docs/oobe.md.
+ * First-run setup — the four-page wizard, now source-first.
  *
- * The server decides whether this appears (`setupNeeded`), and it only ever
- * does on this machine, before the archive has been scanned: at that point
- * there is nothing to show — no index exists until the wizard's last page
- * runs the first scan — so the wizard *is* the first screen rather than a
- * dialog over an empty one.
- *
- * Deliberately not a View kind: it is not reachable from the nav, adds no
- * history entry, and hides the sidebar and search while it is up (there is
- * nothing in them yet). It hands control back through the callbacks it was
- * given, and leaves no state behind when it is dismissed — the design's
- * "skipping records nothing" — so a reload re-enters it.
+ * A local-only library never needs Microsoft sign-in: page 1 chooses between
+ * OneDrive and a folder on this computer, and the local branch registers (or
+ * imports a mirror from) that folder and scans it. OneDrive stays an optional
+ * addition from Settings later; this wizard does not force it as the first
+ * source. The server still decides whether setup is needed (`setupNeeded`) and
+ * a completed local setup writes its own record in `oobe.json` rather than
+ * borrowing OneDrive's scan timestamp.
  */
 import { el } from "./photoUi";
 import { icon } from "./icons";
@@ -22,19 +18,28 @@ import {
   archiveStatus,
   canWrite,
   checkHealth,
+  completeSetup,
   getConfig,
+  importOrSyncLocalUsbMirror,
+  inspectLocalUsbMirror,
+  LocalSourceRequestError,
   oobeSignIn,
   oobeState,
   registerLocalSource,
   saveConfig,
+  startLocalScan,
   startScan,
   startSync,
   validateGeneration,
   watchJob,
+  type LocalSourceOption,
+  type LocalUsbMirrorSummary,
   type OobeState,
 } from "./backend";
 import { createFolderPanel, type FolderPanel } from "./photoFolder";
 import { refreshArchiveSourceOptions } from "./sourceSelector";
+
+type SetupPath = "onedrive" | "local";
 
 interface ScanState {
   job: JobRecord | null;
@@ -44,8 +49,24 @@ interface ScanState {
   months: number | null;
 }
 
+type LocalPending =
+  | { kind: "register"; directoryPath: string; label: string }
+  | { kind: "import" | "sync"; directoryPath: string; label: string; mirror: LocalUsbMirrorSummary };
+
+interface LocalDraft {
+  path: string;
+  name: string;
+  pending: LocalPending | null;
+  busy: boolean;
+  status: string;
+  statusTone: "" | "warn";
+  conflict: LocalSourceRequestError | null;
+  sourceId: string | null;
+}
+
 interface State {
   step: 1 | 2 | 3 | 4;
+  path: SetupPath | null;
   signedIn: boolean;
   deviceCode: OobeState["deviceCode"];
   signingIn: boolean;
@@ -60,11 +81,15 @@ interface State {
   saveError: string | null;
   scan: ScanState | null;
   /**
-   * The account turned out to already have an archive in OneDrive, so the last
-   * page copies it here instead of running a first scan. Decided from
-   * `/oobe`'s `archiveExists`, and re-decided when a step is resumed.
+   * The signed-in account already has an archive in OneDrive, so page 4 copies
+   * its metadata here instead of running a first scan.
    */
   existing: boolean;
+  local: LocalDraft;
+  /** Explicit local setup completion; a local scan writes this before exit. */
+  setupCompleted: boolean;
+  completing: boolean;
+  completionError: string | null;
 }
 
 let state: State = fresh();
@@ -74,6 +99,7 @@ let active = false;
 function fresh(): State {
   return {
     step: 1,
+    path: null,
     signedIn: false,
     deviceCode: null,
     signingIn: false,
@@ -85,83 +111,91 @@ function fresh(): State {
     saveError: null,
     scan: null,
     existing: false,
+    local: {
+      path: "",
+      name: "",
+      pending: null,
+      busy: false,
+      status: "",
+      statusTone: "",
+      conflict: null,
+      sourceId: null,
+    },
+    setupCompleted: false,
+    completing: false,
+    completionError: null,
   };
 }
 
 /**
- * Where the wizard was **in this tab**.
- *
- * `neverScanned` alone is not enough: the folder stamp (what releases the
- * first scan) used to gate this function too, so pressing Continue on page 2
- * and reloading dropped the reader into the app with no way back — and the
- * auto scan would quietly finish the wizard behind them. A step this tab
- * recorded means "still in progress" and keeps the wizard alive across a
- * refresh, even if the background scan completed while it was open; the
- * key dies with the tab, so a fresh visit later sees the normal app.
+ * Where the wizard was in this tab, so a refresh during setup resumes instead
+ * of dropping the reader into a half-built archive.
  */
 const STEP_KEY = "setup.step";
+const PATH_KEY = "setup.path";
+const LOCAL_SOURCE_KEY = "setup.localSource";
+
 const resumedStep = (): 1 | 2 | 3 | 4 | null => {
   const n = Number(sessionStorage.getItem(STEP_KEY));
   return n >= 1 && n <= 4 ? (n as 1 | 2 | 3 | 4) : null;
 };
 
-/** Move pages, leaving a trail this tab's refresh can follow. */
+const resumedPath = (): SetupPath | null => {
+  const value = sessionStorage.getItem(PATH_KEY);
+  return value === "onedrive" || value === "local" ? value : null;
+};
+
 const goto = (step: 1 | 2 | 3 | 4): void => {
   state.step = step;
   sessionStorage.setItem(STEP_KEY, String(step));
 };
 
-/**
- * Whether this machine is still owed the wizard.
- *
- * A fresh archive (server-computed `neverScanned`) **or** an unfinished step
- * in this tab (see `resumedStep`) — but never when the signed-in account
- * already has an archive in OneDrive (`archiveExists`): the wizard's premise is
- * then false, and its last page would re-scan a library that is already
- * complete. Gated on write capability — a remote reader has no route to any of
- * this — and absent-on-error: a reader that cannot ask should get the app it
- * already knows, not a wizard nobody can complete.
- */
+function rememberPath(path: SetupPath): void {
+  state.path = path;
+  sessionStorage.setItem(PATH_KEY, path);
+}
+
+function folderName(path: string): string {
+  return path.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+}
+
+/** Whether this machine is still owed the wizard. */
 export async function setupNeeded(): Promise<boolean> {
   try {
     if (!canWrite()) return false;
     const s = await oobeState();
-    return !!s && ((s.neverScanned && !s.archiveExists) || resumedStep() !== null);
+    if (!s) return false;
+    // Completed local setup has no OneDrive scan timestamp, so `oobe.json` is
+    // the authority. It also overrides a stale tab that still remembers step 4.
+    if (s.setupComplete === true) return false;
+    return (s.neverScanned && !s.archiveExists) || resumedStep() !== null;
   } catch {
     return false;
   }
 }
 
-/**
- * Runs the wizard. `onDone` lands back in the normal app; there is no
- * skip-back-door — with nothing built yet there is nothing to peek at, and
- * the state it would skip past (agreed folder) is exactly what has to happen.
- */
 export function showSetup(opts: { onDone: () => void }): void {
   if (active) return;
   active = true;
   state = fresh();
   state.step = resumedStep() ?? 1;
+  state.path = resumedPath();
+  const rememberedSource = sessionStorage.getItem(LOCAL_SOURCE_KEY);
+  if (rememberedSource) state.local.sourceId = rememberedSource;
+  if (state.step > 1 && !state.path) state.step = 1;
+  if (state.step === 4 && state.path === "local" && !state.local.sourceId) state.step = 2;
   document.body.classList.add("setup-active");
-
-  // A resumed step can be step 4, and step 4 is two different runs: the first
-  // scan for a fresh archive, the copy of an existing one otherwise. Guessing
-  // wrong is not cosmetic — the scan page's button is the one control that
-  // would run a full scan over a complete library — so ask which this is.
-  void oobeState().then((s) => {
-    if (!active || state.step !== 4 || !s?.archiveExists || state.existing) return;
-    state.existing = true;
-    void startExistingSync();
-  });
 
   const content = document.getElementById("content")!;
   content.replaceChildren(el(`<div class="loading">${ui.setup.loading}</div>`));
 
-  const exit = (next: () => void) => {
+  const exit = (next: () => void): void => {
     stopPoll();
     state.scan?.stop?.();
     active = false;
     sessionStorage.removeItem(STEP_KEY);
+    sessionStorage.removeItem(PATH_KEY);
+    sessionStorage.removeItem(LOCAL_SOURCE_KEY);
     document.body.classList.remove("setup-active");
     next();
   };
@@ -171,27 +205,26 @@ export function showSetup(opts: { onDone: () => void }): void {
     wirePage();
   };
 
-  // --- polling: page 1 watches the server's own sign-in state -------------
   const stopPoll = (): void => {
     if (poll !== null) {
       window.clearInterval(poll);
       poll = null;
     }
   };
+
   const refreshOobe = async (): Promise<void> => {
     const s = await oobeState();
     if (!s || !active) return;
-    // Signing in is also the moment this account's own archive can first be
-    // seen: a reinstall, a second PC, a new Windows profile — the local state
-    // is fresh, OneDrive is not. The wizard exists because there is no data
-    // yet, so this is the moment to fetch it: the last page copies the
-    // archive's metadata to this machine and waits for it, rather than either
-    // carrying on to a first scan (which would rewrite a complete library) or
-    // dropping the reader into an app with nothing local to paint.
-    if (s.signedIn && s.archiveExists) {
+    // Existing OneDrive archive: copy metadata instead of re-scanning. Only on
+    // the OneDrive branch: a local-only setup that happens to have a signed-in
+    // token from before should still finish as a local library.
+    if (state.path === "onedrive" && s.signedIn && s.archiveExists) {
       state.existing = true;
+      state.signedIn = true;
+      state.deviceCode = null;
       goto(4);
       stopPoll();
+      render();
       void startExistingSync();
       return;
     }
@@ -200,31 +233,30 @@ export function showSetup(opts: { onDone: () => void }): void {
     state.deviceCode = s.deviceCode;
     if (s.photosFolder !== state.photosFolder) {
       state.photosFolder = s.photosFolder;
-      folderPanel?.setServerPath(s.photosFolder); // set elsewhere: not measured here
+      folderPanel?.setServerPath(s.photosFolder);
     }
     const after = `${state.signedIn}${state.deviceCode?.code ?? ""}`;
     if (before !== after) render();
     if (s.signedIn) stopPoll();
   };
+
   const startPoll = (): void => {
     if (poll !== null) return;
     poll = window.setInterval(() => void refreshOobe(), 2000);
   };
 
-  // --- page 2: the folder panel — shared with Settings (photoFolder.ts) ---
+  // --- OneDrive folder panel, shared with Settings (photoFolder.ts) ---------
   let folderPanel: FolderPanel | null = null;
   let paintFooter2: (() => void) | null = null;
   const panelOf = (): FolderPanel => {
     if (!folderPanel) {
       folderPanel = createFolderPanel(state.photosFolder);
-      // Anything that can flip the Continue gate repaints the footer alone —
-      // the card must not rebuild while the caret is in the panel's input.
       folderPanel.onChange(() => paintFooter2?.());
     }
     return folderPanel;
   };
 
-  // --- page 3 -------------------------------------------------------------
+  // --- AI page shared by both branches --------------------------------------
   const loadConfig = async (): Promise<void> => {
     if (state.config) return;
     state.config = await getConfig();
@@ -239,16 +271,10 @@ export function showSetup(opts: { onDone: () => void }): void {
       const cfg = state.config;
       const select = document.getElementById("setup-provider") as HTMLSelectElement | null;
       const provider = select?.value || state.providerDraft || cfg?.provider;
-      // A key is believed only after the provider believes it: this form used
-      // to write any text into `.env` and continue, with the typo surfacing
-      // minutes later as a failed job. Local services are checked too — an
-      // LM Studio that is not running says so here instead of at scan time.
       if (provider) {
         const verdict = await validateGeneration(provider, state.keyDraft);
         if (!verdict.ok) {
           state.validateFailed = true;
-          // The reason alone ("key rejected (401)") read as a raw fragment;
-          // say which of the two failures this is first.
           state.saveError =
             verdict.kind === "auth" ? ui.setup.keyRejected(verdict.detail) : ui.setup.cannotReach(verdict.detail);
           render();
@@ -261,24 +287,238 @@ export function showSetup(opts: { onDone: () => void }): void {
       if (key && provider) patch[`${provider.toUpperCase()}_API_KEY`] = key;
       if (Object.keys(patch).length) await saveConfig(patch);
       state.keyDraft = "";
-      goto(4);
-      render();
+      enterStep4();
     } catch (err) {
       state.saveError = (err as Error).message;
       render();
     }
   };
 
-  // --- page 4 -------------------------------------------------------------
+  // --- local folder branch ---------------------------------------------------
+  const usbErrorText = (error: unknown): string => {
+    if (error instanceof LocalSourceRequestError) {
+      switch (error.code) {
+        case "invalid-path":
+          return ui.settings.localSourceUsbInvalidPath;
+        case "directory-missing":
+          return ui.settings.localSourceUsbDirectoryMissing;
+        case "marker-invalid":
+          return ui.settings.localSourceUsbMarkerInvalid;
+        case "mirror-incomplete":
+          return ui.settings.localSourceUsbMirrorIncomplete;
+        case "mirror-corrupt":
+          return ui.settings.localSourceUsbMirrorCorrupt;
+        case "mirror-unsupported":
+          return ui.settings.localSourceUsbMirrorUnsupported;
+        case "mirror-source-mismatch":
+          return ui.settings.localSourceUsbMirrorMismatch;
+        case "mirror-too-large":
+          return ui.settings.localSourceUsbMirrorTooLarge;
+        case "not-a-mirror":
+          return ui.settings.localSourceUsbNotMirror;
+        case "mirror-disabled":
+          return ui.settings.localSourceUsbMirrorOff;
+        default:
+          return error.message;
+      }
+    }
+    return error instanceof Error ? error.message : String(error);
+  };
+
+  const resetLocalFeedback = (): void => {
+    state.local.pending = null;
+    state.local.conflict = null;
+    state.local.status = "";
+    state.local.statusTone = "";
+  };
+
+  const inspectLocal = async (): Promise<void> => {
+    if (state.local.busy) return;
+    const directoryPath = state.local.path.trim();
+    if (!directoryPath) {
+      state.local.status = ui.settings.localSourcePathRequired;
+      state.local.statusTone = "warn";
+      render();
+      document.getElementById("setup-local-path")?.focus();
+      return;
+    }
+    state.local.busy = true;
+    state.local.pending = null;
+    state.local.conflict = null;
+    state.local.status = ui.settings.localSourceUsbChecking;
+    state.local.statusTone = "";
+    render();
+    try {
+      const result = await inspectLocalUsbMirror(directoryPath);
+      if (result.kind === "register") {
+        state.local.pending = {
+          kind: "register",
+          directoryPath,
+          label: state.local.name.trim() || folderName(directoryPath),
+        };
+        state.local.status = ui.settings.localSourceUsbRegisterPreview;
+      } else {
+        state.local.pending = {
+          kind: result.kind,
+          directoryPath,
+          label: result.mirror.label,
+          mirror: result.mirror,
+        };
+        state.local.status =
+          result.kind === "import"
+            ? ui.settings.localSourceUsbImportPreview(result.mirror.label, result.mirror.months, result.mirror.photos)
+            : ui.settings.localSourceUsbSyncPreview(result.mirror.label, result.mirror.months, result.mirror.photos);
+      }
+    } catch (error) {
+      state.local.pending = null;
+      state.local.status = usbErrorText(error);
+      state.local.statusTone = "warn";
+    } finally {
+      state.local.busy = false;
+      render();
+    }
+  };
+
+  const finishLocalSource = async (sourceId: string): Promise<void> => {
+    state.local.sourceId = sourceId;
+    sessionStorage.setItem(LOCAL_SOURCE_KEY, sourceId);
+    state.local.busy = false;
+    state.local.pending = null;
+    state.local.conflict = null;
+    await refreshArchiveSourceOptions();
+    goto(3);
+    render();
+    void loadConfig();
+  };
+
+  const confirmLocal = async (): Promise<void> => {
+    const current = state.local.pending;
+    if (state.local.busy || !current) return;
+    state.local.busy = true;
+    state.local.status =
+      current.kind === "import"
+        ? ui.settings.localSourceUsbImporting
+        : current.kind === "sync"
+          ? ui.settings.localSourceUsbSyncing
+          : ui.settings.localSourceUsbAdding;
+    state.local.statusTone = "";
+    render();
+    try {
+      if (current.kind === "register") {
+        const source: LocalSourceOption = await registerLocalSource(
+          current.directoryPath,
+          state.local.name.trim() || current.label,
+        );
+        await finishLocalSource(source.sourceId);
+      } else {
+        const result = await importOrSyncLocalUsbMirror(current.directoryPath);
+        await finishLocalSource(result.source.sourceId);
+      }
+    } catch (error) {
+      state.local.busy = false;
+      if (error instanceof LocalSourceRequestError && error.code === "sync-conflict") {
+        state.local.conflict = error;
+        state.local.status = ui.settings.localSourceUsbConflictLead(error.conflicts.length);
+        state.local.statusTone = "warn";
+      } else {
+        state.local.status = usbErrorText(error);
+        state.local.statusTone = "warn";
+      }
+      render();
+    }
+  };
+
+  const resolveLocalConflict = async (resolution: "local" | "mirror"): Promise<void> => {
+    const current = state.local.pending;
+    if (state.local.busy || !current || current.kind === "register") return;
+    state.local.busy = true;
+    state.local.status =
+      resolution === "local" ? ui.settings.localSourceUsbUsingLocal : ui.settings.localSourceUsbUsingMirror;
+    state.local.statusTone = "";
+    render();
+    try {
+      const result = await importOrSyncLocalUsbMirror(current.directoryPath, resolution);
+      await finishLocalSource(result.source.sourceId);
+    } catch (error) {
+      state.local.busy = false;
+      if (error instanceof LocalSourceRequestError && error.code === "sync-conflict") {
+        state.local.conflict = error;
+        state.local.status = ui.settings.localSourceUsbConflictLead(error.conflicts.length);
+      } else {
+        state.local.conflict = null;
+        state.local.status = usbErrorText(error);
+      }
+      state.local.statusTone = "warn";
+      render();
+    }
+  };
+
+  // --- page 4 runs -----------------------------------------------------------
+  const markLocalComplete = async (): Promise<void> => {
+    if (state.setupCompleted || state.completing) return;
+    state.completing = true;
+    state.completionError = null;
+    render();
+    try {
+      await completeSetup("local");
+      state.setupCompleted = true;
+      await refreshArchiveSourceOptions();
+    } catch (error) {
+      state.completionError = (error as Error).message;
+    } finally {
+      state.completing = false;
+      render();
+    }
+  };
+
+  const startLocalScanFirst = async (): Promise<void> => {
+    if (!state.local.sourceId) {
+      goto(2);
+      render();
+      return;
+    }
+    state.saveError = null;
+    state.completionError = null;
+    state.scan = { job: null, stop: null, error: null, photos: null, months: null };
+    render();
+    const follow = (job: JobRecord): void => {
+      state.scan!.job = job;
+      render();
+      state.scan!.stop = watchJob(job.id, (update) => {
+        if (!state.scan) return;
+        state.scan.job = update;
+        if (update.status === "done" || update.status === "failed") {
+          state.scan.stop?.();
+          state.scan.stop = null;
+          if (update.status === "failed") {
+            state.scan.error = update.error ?? ui.setup.localScanFailed;
+          } else {
+            const result = update.result ?? {};
+            state.scan.photos = typeof result.indexed === "number" ? result.indexed : 0;
+            state.scan.months = typeof result.months === "number" ? result.months : 0;
+            void markLocalComplete();
+          }
+        }
+        render();
+      });
+    };
+    try {
+      follow(await startLocalScan(state.local.sourceId, "incremental"));
+    } catch (err) {
+      const health = await checkHealth().catch(() => null);
+      if (health?.running?.kind === "scan") {
+        follow(health.running);
+        return;
+      }
+      state.scan.error = (err as Error).message;
+      render();
+    }
+  };
+
   const startFirstScan = async (): Promise<void> => {
     state.saveError = null;
     state.scan = { job: null, stop: null, error: null, photos: null, months: null };
     render();
-
-    // Both this button and the 60-second scan timer can want the first scan;
-    // one job runs and the other gets "already running" (noted in
-    // docs/oobe.md). Attaching to the job that won is the honest recovery:
-    // the reader is watching the same scan either way.
     const follow = (job: JobRecord): void => {
       state.scan!.job = job;
       render();
@@ -289,18 +529,23 @@ export function showSetup(opts: { onDone: () => void }): void {
           state.scan.stop?.();
           state.scan.stop = null;
           if (update.status === "failed") state.scan.error = update.error ?? ui.setup.scanFailed;
-          else
+          else {
+            void completeSetup("onedrive")
+              .then(() => {
+                state.setupCompleted = true;
+              })
+              .catch(() => undefined);
             void archiveStatus().then((s) => {
               if (!state.scan) return;
               state.scan.photos = s?.totals.photos ?? null;
               state.scan.months = s?.months.length ?? null;
               render();
             });
+          }
         }
         render();
       });
     };
-
     try {
       follow(await startScan({ mode: "incremental" }));
     } catch (err) {
@@ -314,22 +559,10 @@ export function showSetup(opts: { onDone: () => void }): void {
     }
   };
 
-  // --- page 4, the other run: an archive that already exists ---------------
-  /**
-   * Copies an archive that already exists in OneDrive onto this machine.
-   *
-   * The wizard is here at all because the account turned out to have a library
-   * — the local state is fresh, the cloud is not — so the work is a metadata
-   * sync, not a scan: a scan re-lists every month folder and rewrites
-   * `index.json` over a complete archive, on a design that assumes one writer.
-   * The page waits for the sync because until the mirror lands there is
-   * nothing local to paint.
-   */
   const startExistingSync = async (): Promise<void> => {
     state.saveError = null;
     state.scan = { job: null, stop: null, error: null, photos: null, months: null };
     render();
-
     const follow = (job: JobRecord): void => {
       state.scan!.job = job;
       render();
@@ -340,20 +573,23 @@ export function showSetup(opts: { onDone: () => void }): void {
           state.scan.stop?.();
           state.scan.stop = null;
           if (update.status === "failed") state.scan.error = update.error ?? ui.setup.existingFailed;
-          else
+          else {
+            void completeSetup("onedrive")
+              .then(() => {
+                state.setupCompleted = true;
+              })
+              .catch(() => undefined);
             void archiveStatus().then((s) => {
               if (!state.scan) return;
-              // Only the months matter here: an existing archive already has
-              // its photo count, and 0 is this page's "done, count unknown".
               state.scan.photos = s?.totals.photos ?? 0;
               state.scan.months = s?.months.length ?? null;
               render();
             });
+          }
         }
         render();
       });
     };
-
     try {
       follow(await startSync({}));
     } catch (err) {
@@ -367,7 +603,13 @@ export function showSetup(opts: { onDone: () => void }): void {
     }
   };
 
-  // --- rendering ----------------------------------------------------------
+  const enterStep4 = (): void => {
+    goto(4);
+    render();
+    if (state.path === "local") void startLocalScanFirst();
+  };
+
+  // --- rendering ------------------------------------------------------------
   const renderPage = (): HTMLElement => {
     const page = el<HTMLDivElement>(`<div class="setup-page"></div>`);
     page.append(
@@ -378,24 +620,20 @@ export function showSetup(opts: { onDone: () => void }): void {
     const foot = el(`<div class="setup-foot"></div>`);
     page.appendChild(foot);
 
-    // The way forward appears only when its condition holds: a greyed button
-    // with fine print read as "press me and something will explain", which
-    // is what it was. The hint span takes its place until then (laid out
-    // left, the button right), and when it does show it is the one
-    // highlighted control here — `.set-btn.primary`, the settings page's own
-    // accent button.
-    const primary = (label: string, onClick: () => void, blocked = false): void => {
-      if (blocked) return;
+    const primary = (label: string, onClick: () => void, blocked = false): HTMLButtonElement | null => {
+      if (blocked) return null;
       const b = el<HTMLButtonElement>(`<button type="button" class="set-btn primary setup-primary"></button>`);
       b.textContent = label;
       b.addEventListener("click", onClick);
       foot.appendChild(b);
+      return b;
     };
-    const secondary = (label: string, onClick: () => void): void => {
+    const secondary = (label: string, onClick: () => void): HTMLButtonElement => {
       const b = el<HTMLButtonElement>(`<button type="button" class="set-btn setup-secondary"></button>`);
       b.textContent = label;
       b.addEventListener("click", onClick);
       foot.appendChild(b);
+      return b;
     };
 
     if (state.step === 1) {
@@ -416,11 +654,161 @@ export function showSetup(opts: { onDone: () => void }): void {
       }
       card.appendChild(lang);
 
-      card.appendChild(el(`<h2>${ui.setup.signTitle}</h2>`));
-      card.appendChild(el(`<p class="set-note">${ui.setup.signNote}</p>`));
-      if (state.signedIn) {
-        card.appendChild(el(`<p class="setup-ok">✓ ${ui.setup.signedIn}</p>`));
-      } else {
+      card.appendChild(el(`<h2>${ui.setup.sourceTitle}</h2>`));
+      card.appendChild(el(`<p class="set-note">${ui.setup.sourceNote}</p>`));
+      const choices = el(`<div class="setup-sources" role="radiogroup" aria-label="${ui.setup.sourceTitle}"></div>`);
+      for (const value of ["onedrive", "local"] as const) {
+        const b = el<HTMLButtonElement>(`<button type="button" class="setup-source-option" role="radio"></button>`);
+        b.dataset.path = value;
+        const on = state.path === value;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-checked", String(on));
+        b.appendChild(el(`<span class="setup-source-name"></span>`)).textContent =
+          value === "onedrive" ? ui.setup.sourceOneDrive : ui.setup.sourceLocal;
+        b.appendChild(el(`<span class="setup-source-hint"></span>`)).textContent =
+          value === "onedrive" ? ui.setup.sourceOneDriveHint : ui.setup.sourceLocalHint;
+        b.addEventListener("click", () => {
+          rememberPath(value);
+          state.saveError = null;
+          render();
+        });
+        choices.appendChild(b);
+      }
+      card.appendChild(choices);
+      if (!state.path) foot.appendChild(el(`<span class="setup-blocked">${ui.setup.needSource}</span>`));
+      primary(
+        ui.setup.continue,
+        () => {
+          goto(2);
+          render();
+          if (state.path === "onedrive") void refreshOobe();
+        },
+        !state.path,
+      );
+    } else if (state.step === 2 && state.path === "local") {
+      card.appendChild(el(`<h2>${ui.setup.localFolderTitle}</h2>`));
+      card.appendChild(el(`<p class="set-note">${ui.setup.localFolderNote}</p>`));
+      const pathField = el(`<label class="set-scan-field"><span>${ui.settings.localSourcePath}</span></label>`);
+      const pathInput = el<HTMLInputElement>(`
+        <input id="setup-local-path" type="text" class="set-select" placeholder="${ui.settings.localSourcePathPlaceholder}"
+          autocomplete="off" spellcheck="false" />
+      `);
+      pathInput.value = state.local.path;
+      const pathRow = el(`<div class="set-source-path-row"></div>`);
+      pathRow.appendChild(pathInput);
+      if (window.electronAPI?.selectDirectory) {
+        const choose = el<HTMLButtonElement>(`<button type="button" class="set-btn"></button>`);
+        choose.textContent = ui.settings.localSourceChooseFolder;
+        choose.addEventListener("click", () => {
+          void window.electronAPI?.selectDirectory?.().then((selected) => {
+            if (!selected) return;
+            state.local.path = selected;
+            pathInput.value = selected;
+            if (!state.local.name.trim()) {
+              state.local.name = folderName(selected);
+              nameInput.value = state.local.name;
+            }
+            resetLocalFeedback();
+            render();
+          });
+        });
+        pathRow.appendChild(choose);
+      }
+      pathField.appendChild(pathRow);
+      card.appendChild(pathField);
+
+      const nameField = el<HTMLLabelElement>(`<label class="set-scan-field"><span>${ui.settings.localSourceLabel}</span><input type="text" class="set-select" autocomplete="off" /></label>`);
+      const nameInput = nameField.querySelector<HTMLInputElement>("input")!;
+      nameInput.value = state.local.name;
+      nameInput.placeholder = folderName(state.local.path);
+      if (state.local.pending && state.local.pending.kind !== "register") nameField.hidden = true;
+      card.appendChild(nameField);
+
+      const conflictList = el<HTMLParagraphElement>(`<p class="set-note set-source-conflict-list"></p>`);
+      conflictList.textContent = state.local.conflict
+        ? state.local.conflict.conflicts.slice(0, 6).join("\n") +
+          (state.local.conflict.conflicts.length > 6 ? `\n+${state.local.conflict.conflicts.length - 6}` : "")
+        : "";
+      conflictList.hidden = !state.local.conflict;
+      const statusNode = el<HTMLParagraphElement>(`<p class="set-progress"></p>`);
+      statusNode.textContent = state.local.status;
+      statusNode.hidden = !state.local.status;
+      if (state.local.statusTone === "warn") statusNode.classList.add("tone-warn");
+      card.append(statusNode, conflictList);
+
+      let localFooter: (() => void) | null = null;
+      const clearForEdit = (): void => {
+        if (state.local.busy) return;
+        resetLocalFeedback();
+        conflictList.hidden = true;
+        statusNode.hidden = true;
+        statusNode.textContent = "";
+        nameField.hidden = false;
+        localFooter?.();
+      };
+      pathInput.addEventListener("input", () => {
+        state.local.path = pathInput.value;
+        clearForEdit();
+      });
+      nameInput.addEventListener("input", () => {
+        state.local.name = nameInput.value;
+        if (state.local.pending && state.local.pending.kind === "register") {
+          state.local.pending = { ...state.local.pending, label: nameInput.value.trim() || folderName(state.local.path) };
+        }
+      });
+      pathInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          if (!state.local.busy && !state.local.pending) void inspectLocal();
+        }
+      });
+
+      localFooter = (): void => {
+        foot.replaceChildren();
+        secondary(ui.setup.back, () => {
+          resetLocalFeedback();
+          goto(1);
+          render();
+        });
+        if (state.local.busy) return;
+        if (state.local.conflict) {
+          const conflict = state.local.conflict;
+          if (conflict.canPreferLocal) {
+            primary(ui.settings.localSourceUsbUseLocal, () => void resolveLocalConflict("local"));
+          }
+          const mirror = secondary(ui.settings.localSourceUsbUseMirror, () => void resolveLocalConflict("mirror"));
+          if (!conflict.canPreferLocal) mirror.classList.add("primary");
+          secondary(ui.common.cancel, () => {
+            resetLocalFeedback();
+            render();
+          });
+          return;
+        }
+        const pending = state.local.pending;
+        const missing = !state.local.path.trim();
+        if (missing) foot.appendChild(el(`<span class="setup-blocked">${ui.settings.localSourcePathRequired}</span>`));
+        const label = pending
+          ? pending.kind === "import"
+            ? ui.settings.localSourceUsbConfirmImport
+            : pending.kind === "sync"
+              ? ui.settings.localSourceUsbConfirmSync
+              : ui.settings.localSourceUsbConfirmRegister
+          : ui.setup.localCheck;
+        primary(
+          label,
+          () => {
+            if (state.local.pending) void confirmLocal();
+            else void inspectLocal();
+          },
+          missing,
+        );
+      };
+      localFooter();
+    } else if (state.step === 2) {
+      // OneDrive branch: sign in on this page, then confirm the folder.
+      if (!state.signedIn) {
+        card.appendChild(el(`<h2>${ui.setup.signTitle}</h2>`));
+        card.appendChild(el(`<p class="set-note">${ui.setup.signNote}</p>`));
         const b = el<HTMLButtonElement>(`<button type="button" class="set-btn"></button>`);
         b.textContent = state.signingIn ? ui.setup.signingIn : ui.setup.signInBtn;
         b.addEventListener("click", () => {
@@ -430,9 +818,6 @@ export function showSetup(opts: { onDone: () => void }): void {
           void oobeSignIn()
             .then(() => startPoll())
             .catch((err: Error) => {
-              // Never a bare swallow: a sign-in that cannot even be requested
-              // is the one failure with no other surface (the code only ever
-              // appears if the request went through).
               console.error("[setup] sign-in request failed:", err);
               state.signingIn = false;
               state.saveError = err.message;
@@ -451,53 +836,42 @@ export function showSetup(opts: { onDone: () => void }): void {
           code.appendChild(el(`<code>${state.deviceCode.code}</code>`));
           card.appendChild(code);
         }
-      }
-      if (!state.signedIn) foot.appendChild(el(`<span class="setup-blocked">${ui.setup.needSignIn}</span>`));
-      primary(
-        ui.setup.continue,
-        () => {
-          goto(2);
-          stopPoll();
-          render();
-        },
-        !state.signedIn,
-      );
-    } else if (state.step === 2) {
-      card.appendChild(el(`<h2>${ui.setup.folderTitle}</h2>`));
-      card.appendChild(panelOf().root);
-      // The footer keys off the panel's verdict; repaint it alone when the
-      // panel reports a change (typing inside must not rebuild the card).
-      paintFooter2 = (): void => {
-        foot.replaceChildren();
         secondary(ui.setup.back, () => {
+          stopPoll();
           goto(1);
           render();
         });
-        const good = panelOf().ok();
-        if (!good) foot.appendChild(el(`<span class="setup-blocked">${ui.setup.needFolder}</span>`));
-        primary(
-          ui.setup.continue,
-          () => {
-            void (async () => {
-              // Green on screen is not agreement: the server re-probes and
-              // stamps here — the record that a human agreed to this path.
-              // It releases no scan; the first scan runs from page 4.
-              if (await panelOf().stamp()) {
-                goto(3);
-                render();
-                void loadConfig();
-              }
-            })();
-          },
-          !good,
-        );
-      };
-      paintFooter2();
+        foot.appendChild(el(`<span class="setup-blocked">${ui.setup.needSignIn}</span>`));
+      } else {
+        card.appendChild(el(`<h2>${ui.setup.folderTitle}</h2>`));
+        card.appendChild(panelOf().root);
+        paintFooter2 = (): void => {
+          foot.replaceChildren();
+          secondary(ui.setup.back, () => {
+            stopPoll();
+            goto(1);
+            render();
+          });
+          const good = panelOf().ok();
+          if (!good) foot.appendChild(el(`<span class="setup-blocked">${ui.setup.needFolder}</span>`));
+          primary(
+            ui.setup.continue,
+            () => {
+              void (async () => {
+                if (await panelOf().stamp()) {
+                  goto(3);
+                  render();
+                  void loadConfig();
+                }
+              })();
+            },
+            !good,
+          );
+        };
+        paintFooter2();
+      }
     } else if (state.step === 3) {
       card.appendChild(el(`<h2>${ui.setup.aiTitle}</h2>`));
-      // Why this page exists, before any control: what setting a provider
-      // buys (search, the timeline's prose and the album text all read the
-      // generated captions and summaries) and what keeps working without it.
       card.appendChild(el(`<p class="set-note">${ui.setup.aiNote}</p>`));
       card.appendChild(el(`<p class="set-note">${ui.setup.aiSend}</p>`));
       const row = el(`<div class="setup-ai"></div>`);
@@ -510,9 +884,6 @@ export function showSetup(opts: { onDone: () => void }): void {
         select.appendChild(opt);
       }
       select.addEventListener("change", () => {
-        // Hold the pick across the re-render the key row needs: the option
-        // mark used to point only at the saved provider, so the select
-        // snapped back the moment you chose another one.
         state.providerDraft = select.value;
         state.keyDraft = "";
         state.validateFailed = false;
@@ -520,13 +891,7 @@ export function showSetup(opts: { onDone: () => void }): void {
       });
       row.appendChild(select);
       const picked = (state.config?.providers ?? []).find((p) => p.id === select.value);
-      // Local services normally need no key, except ones whose own API
-      // requires it (Unsloth Desktop), so they still show the key field.
       const needsKey = picked?.scope !== "local" || picked?.requiresKey === true;
-      // "Missing" counts a typed key too, and it is a **function**: the
-      // footer repaints per keystroke, and a render-time const would hand it
-      // the value from before the first character (which is exactly how the
-      // reviewer's garbage key still changed nothing on screen).
       const keyMissingNow = (): boolean =>
         !!state.config &&
         needsKey &&
@@ -544,16 +909,12 @@ export function showSetup(opts: { onDone: () => void }): void {
         key.value = state.keyDraft;
         key.addEventListener("input", () => {
           state.keyDraft = key.value;
-          // The state line follows the box as it fills — in place, so the
-          // caret survives (the folder field works the same way).
           document.getElementById("setup-keystate")?.replaceChildren(keyStateNode());
           paintFooter3();
         });
         row.appendChild(key);
       }
       card.appendChild(row);
-      // Whether the choice already works — the one thing an empty box cannot
-      // tell you (the saved key lives in .env and is never shown).
       if (needsKey && state.config) {
         const keyState = el(`<div id="setup-keystate"></div>`);
         keyState.appendChild(keyStateNode());
@@ -568,134 +929,150 @@ export function showSetup(opts: { onDone: () => void }): void {
       }
       card.appendChild(el(`<p class="set-note">${ui.setup.aiSkipNote}</p>`));
       if (state.saveError) card.appendChild(el(`<p class="set-note tone-warn">${state.saveError}</p>`));
-      // The footer depends on what is in the key box, and typing must not
-      // re-render the card — that is where the caret lives. So the footer
-      // paints itself and the input calls it: the same in-place rule the
-      // folder field's status line follows. (Until it did, Continue's
-      // visibility never recalculated and a typed key changed nothing
-      // on screen.)
+      const backToFolder = (): void => {
+        if (state.path === "local") {
+          state.local.pending = null;
+          state.local.conflict = null;
+          state.local.status = "";
+          state.local.statusTone = "";
+        }
+        goto(2);
+        render();
+      };
       const paintFooter3 = (): void => {
         foot.replaceChildren();
-        secondary(ui.setup.back, () => {
-          goto(2);
-          render();
-        });
-        // Skip appears when Continue cannot succeed as-is: nothing has been
-        // supplied (its hint says so) or the last attempt was rejected (the
-        // red line says why). It is the way out of either — and only then.
+        secondary(ui.setup.back, backToFolder);
         if (keyMissingNow() || state.validateFailed) {
           secondary(ui.setup.skip, () => {
             state.keyDraft = "";
             state.providerDraft = state.config?.provider ?? "";
             state.validateFailed = false;
-            goto(4);
-            render();
+            enterStep4();
           });
         }
         if (keyMissingNow()) foot.appendChild(el(`<span class="setup-blocked">${ui.setup.needKey}</span>`));
-        primary(
-          ui.setup.continue,
-          () => void saveGeneration(),
-          !state.config || keyMissingNow(),
-        );
+        primary(ui.setup.continue, () => void saveGeneration(), !state.config || keyMissingNow());
       };
       paintFooter3();
     } else {
-      // Page 4 — the last page, and one of two runs. A fresh archive starts its
-      // first scan here; an account that already has one copies that archive's
-      // metadata to this machine and waits, because until it lands there is
-      // nothing local to paint and the alternative — a first scan — would
-      // rewrite a complete library. Both own the screen; the words differ.
-      const existing = state.existing;
+      // Page 4 has three faces: a local first scan, a OneDrive first scan, or
+      // copying an existing OneDrive archive's metadata.
+      const local = state.path === "local";
+      const existing = !local && state.existing;
       const scan = state.scan;
-      card.appendChild(el(`<h2>${existing ? ui.setup.existingTitle : ui.setup.scanTitle}</h2>`));
+      const title = local ? ui.setup.localScanTitle : existing ? ui.setup.existingTitle : ui.setup.scanTitle;
+      card.appendChild(el(`<h2>${title}</h2>`));
       if (!scan) {
-        card.appendChild(el(`<p class="set-note">${existing ? ui.setup.existingSyncing : ui.setup.scanNote}</p>`));
-        if (!existing) primary(ui.setup.startScan, () => void startFirstScan());
+        if (local) card.appendChild(el(`<p class="set-note">${ui.setup.localScanStarting}</p>`));
+        else {
+          card.appendChild(el(`<p class="set-note">${existing ? ui.setup.existingSyncing : ui.setup.scanNote}</p>`));
+          if (!existing) primary(ui.setup.startScan, () => void startFirstScan());
+        }
       } else if (scan.error) {
         card.appendChild(el(`<p class="set-note tone-warn">${scan.error}</p>`));
-        primary(ui.setup.retry, () => void (existing ? startExistingSync() : startFirstScan()));
+        primary(ui.setup.retry, () =>
+          void (local ? startLocalScanFirst() : existing ? startExistingSync() : startFirstScan()),
+        );
       } else if (scan.photos !== null) {
-        const done = existing
-          ? ui.setup.existingDone(scan.months)
-          : ui.setup.scanDone(scan.photos, scan.months ?? 0);
+        const done = local
+          ? ui.setup.localScanDone(scan.photos, scan.months ?? 0)
+          : existing
+            ? ui.setup.existingDone(scan.months)
+            : ui.setup.scanDone(scan.photos, scan.months ?? 0);
         card.appendChild(el(`<p class="setup-done">${done}</p>`));
-        const localSection = el<HTMLElement>(`<section class="setup-local-source"></section>`);
-        localSection.appendChild(el(`<h3>${ui.settings.localSources}</h3>`));
-        const optional = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
-        optional.textContent = ui.settings.localSourceOptionalNote;
-        localSection.appendChild(optional);
-        const note = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
-        note.textContent = ui.settings.localSourceAddNote;
-        localSection.appendChild(note);
-
-        const path = el<HTMLInputElement>(`
-          <input type="text" class="set-select" placeholder="${ui.settings.localSourcePathPlaceholder}"
-            autocomplete="off" spellcheck="false" />
-        `);
-        path.id = "setup-local-source-path";
-        const pathField = el<HTMLDivElement>(`<div class="set-scan-field"></div>`);
-        const pathLabel = el<HTMLLabelElement>(`<label for="setup-local-source-path"></label>`);
-        pathLabel.textContent = ui.settings.localSourcePath;
-        const pathRow = el<HTMLDivElement>(`<div class="set-source-path-row"></div>`);
-        pathRow.appendChild(path);
-        pathField.append(pathLabel, pathRow);
-        localSection.appendChild(pathField);
-
-        const name = el<HTMLInputElement>(`<input type="text" class="set-select" autocomplete="off" />`);
-        const nameField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
-        const nameLabel = el<HTMLSpanElement>(`<span></span>`);
-        nameLabel.textContent = ui.settings.localSourceLabel;
-        nameField.append(nameLabel, name);
-        localSection.appendChild(nameField);
-
-        const status = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
-        localSection.appendChild(status);
-        const actions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
-        const choose = el<HTMLButtonElement>(`<button type="button" class="set-btn"></button>`);
-        choose.textContent = ui.settings.localSourceChooseFolder;
-        if (window.electronAPI?.selectDirectory) {
-          choose.addEventListener("click", () => {
-            void window.electronAPI?.selectDirectory?.().then((selected) => {
-              if (!selected) return;
-              path.value = selected;
-              if (!name.value.trim()) name.value = selected.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
-            });
-          });
-          pathRow.appendChild(choose);
-        }
-        const add = el<HTMLButtonElement>(`<button type="button" class="set-btn primary"></button>`);
-        add.textContent = ui.settings.localSourceAdd;
-        add.addEventListener("click", () => {
-          const directoryPath = path.value.trim();
-          const label =
-            name.value.trim() || directoryPath.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) || "";
-          if (!directoryPath) {
-            status.hidden = false;
-            status.textContent = ui.settings.localSourcePathRequired;
-            path.focus();
-            return;
+        if (local) {
+          if (state.completionError) {
+            card.appendChild(
+              el(`<p class="set-note tone-warn">${ui.setup.localCompletionFailed(state.completionError)}</p>`),
+            );
           }
-          add.disabled = true;
-          status.hidden = false;
-          status.textContent = ui.common.starting;
-          void registerLocalSource(directoryPath, label)
-            .then(async () => {
-              path.value = "";
-              name.value = "";
-              status.textContent = ui.settings.localSourceAdded;
-              await refreshArchiveSourceOptions();
-            })
-            .catch((error: Error) => (status.textContent = error.message))
-            .finally(() => (add.disabled = false));
-        });
-        actions.appendChild(add);
-        localSection.appendChild(actions);
-        path.addEventListener("input", () => {
-          if (!name.value.trim()) name.value = path.value.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
-        });
-        card.appendChild(localSection);
-        primary(ui.setup.openArchive, () => exit(opts.onDone));
+          const open = primary(ui.setup.openArchive, () => {
+            void (async () => {
+              if (!state.setupCompleted) await markLocalComplete();
+              if (state.setupCompleted && active) exit(opts.onDone);
+            })();
+          });
+          if (open && (state.completing || state.completionError)) {
+            open.disabled = state.completing;
+          }
+        } else {
+          // Optional add-local-source panel is kept on the OneDrive path.
+          const localSection = el<HTMLElement>(`<section class="setup-local-source"></section>`);
+          localSection.appendChild(el(`<h3>${ui.settings.localSources}</h3>`));
+          const optional = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+          optional.textContent = ui.settings.localSourceOptionalNote;
+          localSection.appendChild(optional);
+          const note = el<HTMLParagraphElement>(`<p class="set-note"></p>`);
+          note.textContent = ui.settings.localSourceAddNote;
+          localSection.appendChild(note);
+
+          const path = el<HTMLInputElement>(`
+            <input type="text" class="set-select" placeholder="${ui.settings.localSourcePathPlaceholder}"
+              autocomplete="off" spellcheck="false" />
+          `);
+          path.id = "setup-local-source-path";
+          const pathField = el<HTMLDivElement>(`<div class="set-scan-field"></div>`);
+          const pathLabel = el<HTMLLabelElement>(`<label for="setup-local-source-path"></label>`);
+          pathLabel.textContent = ui.settings.localSourcePath;
+          const pathRow = el<HTMLDivElement>(`<div class="set-source-path-row"></div>`);
+          pathRow.appendChild(path);
+          pathField.append(pathLabel, pathRow);
+          localSection.appendChild(pathField);
+
+          const name = el<HTMLInputElement>(`<input type="text" class="set-select" autocomplete="off" />`);
+          const nameField = el<HTMLLabelElement>(`<label class="set-scan-field"></label>`);
+          const nameLabel = el<HTMLSpanElement>(`<span></span>`);
+          nameLabel.textContent = ui.settings.localSourceLabel;
+          nameField.append(nameLabel, name);
+          localSection.appendChild(nameField);
+
+          const status = el<HTMLParagraphElement>(`<p class="set-progress" hidden></p>`);
+          localSection.appendChild(status);
+          const actions = el<HTMLDivElement>(`<div class="set-actions"></div>`);
+          const choose = el<HTMLButtonElement>(`<button type="button" class="set-btn"></button>`);
+          choose.textContent = ui.settings.localSourceChooseFolder;
+          if (window.electronAPI?.selectDirectory) {
+            choose.addEventListener("click", () => {
+              void window.electronAPI?.selectDirectory?.().then((selected) => {
+                if (!selected) return;
+                path.value = selected;
+                if (!name.value.trim()) name.value = folderName(selected);
+              });
+            });
+            pathRow.appendChild(choose);
+          }
+          const add = el<HTMLButtonElement>(`<button type="button" class="set-btn primary"></button>`);
+          add.textContent = ui.settings.localSourceAdd;
+          add.addEventListener("click", () => {
+            const directoryPath = path.value.trim();
+            const label = name.value.trim() || folderName(directoryPath);
+            if (!directoryPath) {
+              status.hidden = false;
+              status.textContent = ui.settings.localSourcePathRequired;
+              path.focus();
+              return;
+            }
+            add.disabled = true;
+            status.hidden = false;
+            status.textContent = ui.common.starting;
+            void registerLocalSource(directoryPath, label)
+              .then(async () => {
+                path.value = "";
+                name.value = "";
+                status.textContent = ui.settings.localSourceAdded;
+                await refreshArchiveSourceOptions();
+              })
+              .catch((error: Error) => (status.textContent = error.message))
+              .finally(() => (add.disabled = false));
+          });
+          actions.appendChild(add);
+          localSection.appendChild(actions);
+          path.addEventListener("input", () => {
+            if (!name.value.trim()) name.value = folderName(path.value);
+          });
+          card.appendChild(localSection);
+          primary(ui.setup.openArchive, () => exit(opts.onDone));
+        }
       } else {
         if (existing) card.appendChild(el(`<p class="set-note">${ui.setup.existingNote}</p>`));
         const job = scan.job;
@@ -713,18 +1090,21 @@ export function showSetup(opts: { onDone: () => void }): void {
         if (tail) big.appendChild(el(`<pre class="setup-log"></pre>`)).textContent = tail;
         card.appendChild(big);
       }
-      // Back is for undoing a choice, not for abandoning a run: once the scan
-      // is going, the page belongs to it — stepping back would reopen the
-      // folder decision while photos are being written into months. A failure
-      // is the one case where the folder is worth a second look.
-      // No way back from the copy: pages 2 and 3 were never part of this path,
-      // and stepping into them would reopen a folder decision that has nothing
-      // to do with an archive that already exists.
-      if (!existing && (!scan || scan.error)) {
-        secondary(ui.setup.back, () => {
-          goto(3);
-          render();
-        });
+      // Back is for undoing a choice, not abandoning a running run. A failed
+      // scan can still step back; a running one owns the page.
+      if (!scan || scan.error) {
+        if (local) {
+          if (scan?.error)
+            secondary(ui.setup.back, () => {
+              goto(3);
+              render();
+            });
+        } else if (!existing) {
+          secondary(ui.setup.back, () => {
+            goto(3);
+            render();
+          });
+        }
       }
     }
     return page;
@@ -732,10 +1112,23 @@ export function showSetup(opts: { onDone: () => void }): void {
 
   const wirePage = (): void => {
     if (state.step === 3 && !state.config) void loadConfig();
+    if (state.step === 2 && state.path === "onedrive" && !state.signedIn && state.deviceCode) startPoll();
   };
 
-  // Boot: one state read paints pages 1–2 correctly (folder value included).
-  void refreshOobe().then(() => {
-    if (active) render();
-  });
+  const boot = async (): Promise<void> => {
+    const s = await oobeState();
+    if (!active) return;
+    if (s) {
+      state.signedIn = s.signedIn;
+      state.deviceCode = s.deviceCode;
+      state.photosFolder = s.photosFolder;
+    }
+    if (state.path === "onedrive") await refreshOobe();
+    if (!active) return;
+    render();
+    if (state.step === 4 && state.path === "local" && state.local.sourceId && !state.scan) {
+      void startLocalScanFirst();
+    }
+  };
+  void boot();
 }

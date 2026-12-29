@@ -8,7 +8,7 @@ import { autostartStatus, setAutostart } from "../../autostart.js";
 import { env, settingNow } from "../../env.js";
 import { allowThroughFirewall, firewallStatus } from "../../firewall.js";
 import { GraphError, listChildFolderNames, listFolderFileNames, monthUnder } from "../../graph.js";
-import { readOobe, writeOobe } from "../../oobeStore.js";
+import { readOobe, writeOobe, type SetupMode } from "../../oobeStore.js";
 import { readPrefs, writePrefs } from "../../prefsStore.js";
 import { remoteAccessStatus, remotePorts, setRemoteAccess } from "../../remoteAccess.js";
 import { planScreenPassphrase, setScreenPassphrase } from "../../screenCaptions.js";
@@ -169,17 +169,53 @@ export const settingsRoutes = (ctx: RouteContext): Route[] => [
     async (req, res) => {
       if (!ctx.access.isLocal(req)) return json(res, 403, { error: "Local only" });
       const signedIn = await hasCachedAccount();
-      const neverScanned = !(await readSync()).lastScanAt;
+      const sync = await readSync();
+      const oobe = await readOobe();
+      const neverScanned = !sync.lastScanAt;
       return json(res, 200, {
         signedIn,
         deviceCode: getPendingDeviceCode(),
-        photosFolderValidatedAt: (await readOobe()).photosFolderValidatedAt ?? null,
+        photosFolderValidatedAt: oobe.photosFolderValidatedAt ?? null,
+        setupCompletedAt: oobe.setupCompletedAt ?? null,
+        setupMode: oobe.setupMode ?? null,
+        setupComplete: Boolean(oobe.setupCompletedAt),
+        // OneDrive is a usable source when this machine holds an account or has
+        // already scanned its archive. A local-only setup has neither, so the
+        // app can hide OneDrive until the user connects it from Settings.
+        oneDriveAvailable: signedIn || Boolean(sync.lastScanAt),
         neverScanned,
         // Only worth asking when everything local says "first run": an account
         // that already has an archive is exactly what makes the wizard
         // unnecessary, and it is the one fact this machine cannot answer alone.
         archiveExists: neverScanned && signedIn ? await ctx.archiveAlreadyExists() : false,
         photosFolder: env.photosFolder,
+      });
+    },
+  ],
+  /**
+   * Records that initial setup finished. The local branch has no OneDrive scan
+   * timestamp to infer this from, and the manual OneDrive connection in
+   * Settings never re-enters the wizard. Does not start any work.
+   */
+  [
+    /^\/oobe\/complete$/,
+    "POST",
+    async (req, res) => {
+      if (!ctx.access.isLocal(req)) return json(res, 403, { error: "Local only" });
+      const body = await readJsonBody<{ mode?: unknown }>(req);
+      const mode = body.mode;
+      if (mode !== "local" && mode !== "onedrive") {
+        return json(res, 400, { error: "mode must be local or onedrive" });
+      }
+      const existing = await readOobe();
+      const saved = await writeOobe({
+        setupCompletedAt: existing.setupCompletedAt ?? new Date().toISOString(),
+        setupMode: mode as SetupMode,
+      });
+      return json(res, 200, {
+        ok: true,
+        setupCompletedAt: saved.setupCompletedAt,
+        setupMode: saved.setupMode,
       });
     },
   ],

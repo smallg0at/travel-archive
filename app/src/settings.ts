@@ -1,4 +1,5 @@
 import type {
+  ArchiveIndexFile,
   ArchiveStatus,
   AutostartStatus,
   ConfigStatus,
@@ -15,6 +16,7 @@ import {
   autostartStatus,
   canWrite,
   checkHealth,
+  fetchLocalArchiveFile,
   getConfig,
   getFirewallStatus,
   clearCache,
@@ -39,6 +41,7 @@ import {
   startLocalScan,
   syncStatus,
   testNotification,
+  oobeState,
   validateGeneration,
   watchJob,
   isLocalMachine,
@@ -64,6 +67,7 @@ import { checkProvider, keyState, providerChoice, providerName } from "./provide
 import { button, card, listCard, labelledInput, row, section, setPathValue, setRowValue } from "./settingsUi";
 import { privacySections } from "./privacySettings";
 import { renderSettingsSection } from "./renderSettings";
+import { oneDriveConnectSection } from "./oneDriveConnect";
 import { localSourceStatus, onLocalSourceStatusChange, refreshArchiveSourceOptions } from "./sourceSelector";
 import { refreshCurrentArchive } from "./dayEdit";
 
@@ -322,11 +326,14 @@ export async function showSettings(): Promise<void> {
 
   // The cached status costs no Graph call, so the page paints from disk. The
   // checked one is fetched below and swapped in when it lands.
-  const [sync, archive, sources] = await Promise.all([
+  const [sync, archive, sources, oobe] = await Promise.all([
     syncStatus({ cached: true }),
     archiveStatus(),
     listLocalSources(),
+    canWrite() ? oobeState() : Promise.resolve(null),
   ]);
+  const oneDriveSignedIn = Boolean(oobe?.signedIn);
+  const localSources = sources ?? [];
   const frag = document.createDocumentFragment();
   frag.appendChild(el(`<div class="month-heading"><h1>${ui.nav.settings}</h1><span></span></div>`));
 
@@ -350,7 +357,7 @@ export async function showSettings(): Promise<void> {
       id: "archive",
       label: ui.settings.groups.archive,
       build: () => [
-        librarySection(archive),
+        librarySection(archive, localSources),
         writable ? offlineSection(sync) : null,
         writable ? storageSection(sync) : null,
         writable ? renderSettingsSection() : null,
@@ -363,10 +370,22 @@ export async function showSettings(): Promise<void> {
       // archive, and the pass that watches it while nobody is looking. A remote
       // reader is shown only the archive it is reading and how this window
       // looks — the server refuses every control here anyway.
-      build: () =>
-        writable
-          ? [photosFolderSection(), scanSection(sync), syncSection(sync), backgroundSection()]
-          : [],
+      build: () => {
+        if (!writable) return [];
+        if (!oneDriveSignedIn) {
+          return [
+            oneDriveConnectSection({
+              onConnected: () => {
+                void refreshArchiveSourceOptions();
+                void showSettings();
+              },
+              cleanup: (stop) => watchers.push(stop),
+            }),
+            backgroundSection(),
+          ];
+        }
+        return [photosFolderSection(), scanSection(sync), syncSection(sync), backgroundSection()];
+      },
     },
     {
       id: "local-sources",
@@ -417,7 +436,7 @@ function applyState(node: HTMLElement, status: SyncStatus): void {
   node.className = `set-sync-state tone-${STATE_TONE[status.state]}`;
 }
 
-function librarySection(archive: ArchiveStatus | null): HTMLElement {
+function librarySection(archive: ArchiveStatus | null, localSources: LocalSourceOption[] = []): HTMLElement {
   const s = section(ui.settings.library);
   const body = s.querySelector(".set-body")!;
   const note = el<HTMLParagraphElement>(`<p class="set-note">${ui.settings.notSignedIn}</p>`);
@@ -431,17 +450,73 @@ function librarySection(archive: ArchiveStatus | null): HTMLElement {
   const rowsCard = listCard(...Object.values(rows));
   body.append(note, rowsCard);
 
+  let localRequest = 0;
+  const loadLocalStats = (): void => {
+    const request = ++localRequest;
+    void Promise.all(
+      localSources.map((source) =>
+        fetchLocalArchiveFile<ArchiveIndexFile>(
+          `local/view/index?source=${encodeURIComponent(`local:${source.sourceId}`)}`,
+        ),
+      ),
+    ).then((results) => {
+      if (request !== localRequest || !rowsCard.isConnected) return;
+      let photos = 0;
+      let analyzed = 0;
+      let days = 0;
+      let sections = 0;
+      let schema = 0;
+      for (const result of results) {
+        const index = result.reachable ? result.data : null;
+        if (!index) continue;
+        schema = Math.max(schema, index.schemaVersion ?? 0);
+        sections += index.sections?.length ?? 0;
+        for (const month of index.months ?? []) {
+          photos += month.photoCount ?? 0;
+          analyzed += month.analyzedCount ?? 0;
+        }
+        for (const trip of index.sections ?? []) days += trip.days?.length ?? 0;
+      }
+      setRowValue(rows.photos, num(photos));
+      setRowValue(rows.analyzed, num(analyzed));
+      setRowValue(rows.days, num(days));
+      setRowValue(rows.sections, num(sections));
+      setRowValue(rows.schema, `v${schema}`);
+    });
+  };
+
   const update = (next: ArchiveStatus | null) => {
     const signedIn = Boolean(next?.signedIn);
-    note.hidden = signedIn;
-    rowsCard.hidden = !signedIn;
-    for (const r of Object.values(rows)) r.hidden = !signedIn;
-    if (!next?.signedIn) return;
-    setRowValue(rows.photos, num(next.totals.photos));
-    setRowValue(rows.analyzed, num(next.totals.analyzed));
-    setRowValue(rows.days, num(next.totals.days));
-    setRowValue(rows.sections, num(next.totals.sections));
-    setRowValue(rows.schema, `v${next.schemaVersion}`);
+    if (signedIn) {
+      localRequest += 1;
+      note.className = "set-note";
+      note.hidden = true;
+      rowsCard.hidden = false;
+      for (const r of Object.values(rows)) r.hidden = false;
+      setRowValue(rows.photos, num(next!.totals.photos));
+      setRowValue(rows.analyzed, num(next!.totals.analyzed));
+      setRowValue(rows.days, num(next!.totals.days));
+      setRowValue(rows.sections, num(next!.totals.sections));
+      setRowValue(rows.schema, `v${next!.schemaVersion}`);
+      return;
+    }
+    if (localSources.length > 0) {
+      // A local-only library shows its own totals instead of a misleading
+      // "not signed in to OneDrive" note.
+      note.className = "set-note";
+      note.textContent = ui.settings.localLibraryNote(localSources.length);
+      note.hidden = false;
+      rowsCard.hidden = false;
+      for (const r of Object.values(rows)) r.hidden = false;
+      loadLocalStats();
+      return;
+    }
+    localRequest += 1;
+    note.className = "set-note";
+    note.textContent = ui.settings.notSignedIn;
+    note.hidden = false;
+    rowsCard.hidden = true;
+    for (const r of Object.values(rows)) r.hidden = true;
   };
   update(archive);
   archiveUpdaters.push(update);

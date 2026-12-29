@@ -93,6 +93,8 @@ export interface Health {
   version?: string;
   ok: boolean;
   signedIn: boolean;
+  /** False on a local-only install with no OneDrive account or scan. */
+  oneDriveAvailable?: boolean;
   running: JobRecord | null;
   /** Optional: a server built before the Activity page sends neither. */
   lastFinished?: Pick<JobRecord, "id" | "kind" | "status" | "finishedAt"> | null;
@@ -739,6 +741,12 @@ export interface OobeState {
   signedIn: boolean;
   deviceCode: { url: string; code: string; expiresAt: string } | null;
   photosFolderValidatedAt: string | null;
+  /** ISO timestamp when the first-run wizard finished, independent of OneDrive. */
+  setupCompletedAt?: string | null;
+  setupMode?: "onedrive" | "local" | null;
+  setupComplete?: boolean;
+  /** False for a local-only install before OneDrive is connected. */
+  oneDriveAvailable?: boolean;
   /** True until a scan has saved an index — a fresh archive. */
   neverScanned: boolean;
   /**
@@ -767,6 +775,11 @@ export async function oobeState(): Promise<OobeState | null> {
   } catch {
     return null;
   }
+}
+
+/** Marks the first-run wizard finished. Never triggers a scan or sync itself. */
+export function completeSetup(mode: "onedrive" | "local"): Promise<{ ok: boolean; setupCompletedAt: string; setupMode: "onedrive" | "local" }> {
+  return post("/oobe/complete", { mode });
 }
 
 /** Starts the server's device-code sign-in. The code arrives via `oobeState`. */

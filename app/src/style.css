@@ -2287,6 +2287,43 @@ body.setup-active #signin-banner {
 .setup-primary { margin-left: auto; }
 .setup-lang { display: flex; gap: 8px; }
 .setup-lang .on { outline: 2px solid var(--accent); }
+.setup-sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.setup-source-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 84px;
+  padding: 14px 16px;
+  text-align: left;
+  color: var(--text);
+  background: var(--fluent-card-bg);
+  border: 1px solid var(--fluent-card-border);
+  border-radius: 8px;
+  cursor: pointer;
+  font: inherit;
+}
+.setup-source-option:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--fluent-card-border));
+}
+.setup-source-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.setup-source-option.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--fluent-card-bg));
+}
+.setup-source-name { font-size: 14px; font-weight: 600; }
+.setup-source-hint { font-size: 12px; line-height: 1.4; color: var(--text-secondary); }
+@media (max-width: 520px) {
+  .setup-sources { grid-template-columns: 1fr; }
+}
+.set-connect-folder { margin-top: 4px; }
 .setup-ok { font-weight: 600; }
 .setup-path {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -2303,6 +2340,8 @@ body.setup-active #signin-banner {
   border-radius: 8px;
 }
 .setup-code p { margin: 0; color: var(--text-secondary); font-size: 13px; }
+.setup-code[hidden] { display: none; }
+.set-connect-folder[hidden] { display: none; }
 .setup-code code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 20px;

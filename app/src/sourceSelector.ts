@@ -1,13 +1,22 @@
 import type { ArchiveIndexFile } from "@travel-archive/shared";
-import { canWrite, checkLocalSource, fetchLocalArchiveFile, isLocalMachine, listLocalSources } from "./backend";
+import {
+  canWrite,
+  checkLocalSource,
+  fetchLocalArchiveFile,
+  isLocalMachine,
+  listLocalSources,
+  oobeState,
+} from "./backend";
 import type { LocalSourceOption } from "./backend";
 import {
   archiveSourceKey,
   currentArchiveSource,
   currentArchiveSourceKey,
+  isOneDriveAvailable,
   onArchiveSourceChange,
   selectArchiveSource,
   setLocalSourceOptions,
+  setOneDriveAvailability,
 } from "./archiveSource";
 import { contentHealth, onContentHealthChange, syncContentHealth } from "./contentStatus";
 import { icon } from "./icons";
@@ -74,9 +83,10 @@ function sourceIcon(kind: SourceKind, className: string): string {
 
 function effectiveSelectedKey(): string {
   const key = currentArchiveSourceKey();
-  if (key === "onedrive") return key;
-  if (key === "all" && localSourceOptions.length > 0) return key;
+  if (key === "onedrive" && isOneDriveAvailable()) return key;
+  if (key === "all" && isOneDriveAvailable() && localSourceOptions.length > 0) return key;
   if (key.startsWith("local:") && localSourceOptions.some((source) => `local:${source.sourceId}` === key)) return key;
+  if (localSourceOptions.length > 0) return localKey(localSourceOptions[0]);
   return "onedrive";
 }
 
@@ -310,6 +320,7 @@ function buildItem(source: DisplaySource): HTMLButtonElement {
 function buildMenu(): void {
   if (!menu) return;
   const selectedKey = effectiveSelectedKey();
+  const hasOneDrive = isOneDriveAvailable();
   menu.replaceChildren();
 
   const divider = () => {
@@ -319,19 +330,20 @@ function buildMenu(): void {
     return line;
   };
 
-  if (localSourceOptions.length > 0) {
+  if (hasOneDrive && localSourceOptions.length > 0) {
     menu.appendChild(buildItem(describeSource("all")));
     menu.appendChild(divider());
   }
 
-  const groupLabel = document.createElement("div");
-  groupLabel.className = "source-menu-group";
-  groupLabel.setAttribute("role", "presentation");
-  groupLabel.textContent = ui.nav.sourceGroup;
-  menu.appendChild(groupLabel);
-
-  menu.appendChild(buildItem(describeSource("onedrive")));
-  for (const source of localSourceOptions) menu.appendChild(buildItem(describeSource(localKey(source))));
+  if (hasOneDrive || localSourceOptions.length > 0) {
+    const groupLabel = document.createElement("div");
+    groupLabel.className = "source-menu-group";
+    groupLabel.setAttribute("role", "presentation");
+    groupLabel.textContent = hasOneDrive ? ui.nav.sourceGroup : ui.settings.localSources;
+    menu.appendChild(groupLabel);
+    if (hasOneDrive) menu.appendChild(buildItem(describeSource("onedrive")));
+    for (const source of localSourceOptions) menu.appendChild(buildItem(describeSource(localKey(source))));
+  }
 
   menu.appendChild(divider());
   const manage = document.createElement("button");
@@ -464,7 +476,7 @@ function updateOpenMenu(): void {
 }
 
 async function loadCounts(sources: LocalSourceOption[]): Promise<void> {
-  const keys = ["onedrive", ...sources.map(localKey)];
+  const keys = [...(isOneDriveAvailable() ? ["onedrive"] : []), ...sources.map(localKey)];
   const next = new Map<string, number | null>();
   await Promise.all(
     keys.map(async (key) => {
@@ -606,7 +618,9 @@ export async function initArchiveSourceSelector(onSourceChange: () => void): Pro
 
 /** Re-read only the registry after a source is registered, renamed or removed. Checks presence read-only. */
 export async function refreshArchiveSourceOptions(): Promise<void> {
-  localSourceOptions = (await listLocalSources()) ?? [];
+  const [sources, state] = await Promise.all([listLocalSources(), oobeState()]);
+  if (typeof state?.oneDriveAvailable === "boolean") setOneDriveAvailability(state.oneDriveAvailable);
+  localSourceOptions = sources ?? [];
   setLocalSourceOptions(localSourceOptions);
   countsAt = 0;
   const next = new Map<string, SourceMenuStatus>();

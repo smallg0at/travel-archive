@@ -250,7 +250,11 @@ async function main() {
   if (isLocalMachine) {
     serverHasGraph = health.ok && health.health.signedIn;
     setServerSignedIn(serverHasGraph);
-    if (!serverHasGraph && !(await getActiveAccount())) showSignInBanner();
+    // A local-only archive has no OneDrive to sign in to. Keep the banner for
+    // older servers (field absent) and for installs that already use OneDrive;
+    // hide it when the server explicitly says OneDrive is not configured yet.
+    const oneDriveInUse = !health.ok || health.health.oneDriveAvailable !== false;
+    if (oneDriveInUse && !serverHasGraph && !(await getActiveAccount())) showSignInBanner();
   }
 
   // The screenshot descriptions, opened in the background if this surface holds

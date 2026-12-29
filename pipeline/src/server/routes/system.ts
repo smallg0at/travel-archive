@@ -9,6 +9,7 @@ import { configStatus, isWritableKey, saveConfig } from "../../configStore.js";
 import { diagnostics } from "../../diagnostics.js";
 import { renderCapability } from "../../localThumb.js";
 import { privacyRevision } from "../../privacyPolicy.js";
+import { readSync } from "../../syncStore.js";
 import { sendTestNotification } from "../../notify.js";
 import { validateProvider } from "../../providers/index.js";
 import { json, readJsonBody, type Route } from "../http.js";
@@ -30,12 +31,16 @@ export const systemRoutes = (ctx: RouteContext): Route[] => [
       // `render` is the local thumbnail capability (sharp / heic-decode /
       // ffmpeg): probed at most once a minute, and shown by the app so a
       // machine without ffmpeg says so instead of leaving videos blank.
+      const signedIn = await hasCachedAccount();
       const body = {
         ok: true,
         // Which pipeline is answering. "Installed build or my working copy?"
         // was not answerable from the UI, and the two have disagreed before.
         version: pipelineVersion(),
-        signedIn: await hasCachedAccount(),
+        signedIn,
+        // Whether the app should offer OneDrive as a source at all. A local-only
+        // setup has no account and no OneDrive scan record.
+        oneDriveAvailable: signedIn || Boolean((await readSync()).lastScanAt),
         running: jobs.runningJob(),
         lastFinished: jobs.lastFinished(),
         warming: warmingStatus(),
