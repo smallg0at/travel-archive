@@ -27,6 +27,8 @@ import { requireAccess } from "./gate";
 import { initArchiveSourceSelector } from "./sourceSelector";
 
 let panelMounted = false;
+/** True from the first setup check until the wizard hands control back. */
+let setupInProgress = false;
 
 /**
  * Whether the local job server holds its own Microsoft session.
@@ -185,7 +187,13 @@ async function main() {
   localiseShell();
   initSidebarResize();
   initSidebarNav();
+  // Decide the wizard before the selector can announce a source change. A
+  // local-only setup adds/selects its source on page 2; letting that callback
+  // render the empty album would overwrite the wizard and leave it stranded.
+  const needsSetup = health.ok && (await setupNeeded());
+  setupInProgress = needsSetup;
   await initArchiveSourceSelector(() => {
+    if (setupInProgress) return;
     clearCapturedView();
     history.replaceState(null, "", "#home");
     void loadAndRender().then(() =>
@@ -268,8 +276,13 @@ async function main() {
   // when the server itself is answering — it computes the state, and a wizard
   // whose every step talks to it cannot start against a dead one. On the phone
   // (no server) and for a remote reader this is false and nothing changes.
-  if (health.ok && (await setupNeeded())) {
-    showSetup({ onDone: () => void loadAndRender() });
+  if (needsSetup) {
+    showSetup({
+      onDone: () => {
+        setupInProgress = false;
+        void loadAndRender();
+      },
+    });
   } else {
     await loadAndRender();
   }
