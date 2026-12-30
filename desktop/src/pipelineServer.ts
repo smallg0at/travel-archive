@@ -46,6 +46,8 @@ export interface StartOptions {
   archiveHome: string | null;
   /** Where the job server should listen — see `ARCHIVE_HOST` in main.ts. */
   archiveHost: string | undefined;
+  /** Exact Run-key command for this desktop app's `--background` mode. */
+  backgroundCommand?: string;
   port: number;
   onOutput: (line: string) => void;
 }
@@ -94,6 +96,7 @@ export async function startPipelineServer(opts: StartOptions): Promise<PipelineS
       // one of them reading the file while the other inherits an environment is
       // how they end up disagreeing.
       ...(opts.archiveHost ? { ARCHIVE_HOST: opts.archiveHost } : {}),
+      ...(opts.backgroundCommand ? { PHOTO_ARCHIVE_BACKGROUND_COMMAND: opts.backgroundCommand } : {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,

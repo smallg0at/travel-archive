@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell, systemPreferences } from "electron";
 import type { Server } from "node:http";
-import { existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
@@ -93,6 +93,7 @@ $bmp.Dispose()
  */
 const APP_PORT = Number(process.env.DESKTOP_PORT ?? 17923);
 const PIPELINE_PORT = Number(process.env.SERVE_PORT ?? 18419);
+const BACKGROUND_MODE = process.argv.includes("--background") || process.argv.includes("--server-only");
 
 /**
  * Where the built app and the pipeline live, which differs once installed.
@@ -201,6 +202,14 @@ function log(line: string): void {
   // and is the only trace of the child otherwise.
   console.log(`[pipeline] ${line}`);
 
+  if (BACKGROUND_MODE) {
+    try {
+      appendFileSync(join(app.getPath("userData"), "desktop.log"), `${new Date().toISOString()} ${line}\n`, "utf-8");
+    } catch {
+      // A sign-in start must not fail over its diagnostic log.
+    }
+  }
+
   serverTail.push(line);
   if (serverTail.length > 40) serverTail.shift();
 
@@ -211,6 +220,48 @@ function log(line: string): void {
   // just given for this attempt, so a code entered there was rejected. The line
   // still reaches `serverTail` and `serve.log`; the app is where the code is
   // shown, next to the thing that is waiting for it.
+}
+
+function quoteForRun(arg: string): string {
+  return `"${arg.replace(/(\\*)"/g, "$1$1\\\"").replace(/(\\+)$/, "$1$1")}"`;
+}
+
+/** The Run-key line for this desktop app: its own executable, no script host. */
+function backgroundLaunchCommand(): string {
+  const parts = [quoteForRun(process.execPath)];
+  if (!PACKAGED) parts.push(quoteForRun(app.getAppPath()));
+  parts.push("--background");
+  return parts.join(" ");
+}
+
+function pipelineStartOptions() {
+  return {
+    cwd: ARCHIVE_HOME ?? PIPELINE_DIR,
+    entry: PIPELINE_ENTRY,
+    archiveHome: ARCHIVE_HOME,
+    archiveHost: REQUESTED_ARCHIVE_HOST,
+    backgroundCommand: backgroundLaunchCommand(),
+    port: PIPELINE_PORT,
+    onOutput: log,
+  };
+}
+
+/** Prevents an attempt to open the foreground to scatter across two calls. */
+let foregroundOpening: Promise<void> | null = null;
+let initialStartup: Promise<void> = Promise.resolve();
+
+async function openForegroundFromBackground(): Promise<void> {
+  await app.whenReady();
+  await initialStartup;
+  if (mainWindow || foregroundOpening) return;
+  foregroundOpening = startup()
+    .catch((err) => {
+      log(`Opening the window failed: ${(err as Error).message}`);
+    })
+    .finally(() => {
+      foregroundOpening = null;
+    });
+  await foregroundOpening;
 }
 
 /**
@@ -552,14 +603,7 @@ ipcMain.handle("start-pipeline", async (): Promise<{ ok: boolean; error?: string
   }
 
   try {
-    pipeline = await startPipelineServer({
-      cwd: ARCHIVE_HOME ?? PIPELINE_DIR,
-      entry: PIPELINE_ENTRY,
-      archiveHome: ARCHIVE_HOME,
-      archiveHost: REQUESTED_ARCHIVE_HOST,
-      port: PIPELINE_PORT,
-      onOutput: log,
-    });
+    pipeline = await startPipelineServer(pipelineStartOptions());
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
@@ -643,6 +687,26 @@ ipcMain.handle("print-to-pdf", async (event, name?: string) => {
   }
 });
 
+async function startBackground(): Promise<void> {
+  log(`Starting background job server${PACKAGED ? " (installed app)" : " (development)"}.`);
+  try {
+    pipeline = await startPipelineServer(pipelineStartOptions());
+  } catch (err) {
+    log(`Background job server unavailable: ${(err as Error).message}`);
+    app.quit();
+    return;
+  }
+  const healthy = await waitForHealthy(PIPELINE_PORT, 30_000);
+  if (!healthy) {
+    log(`Background job server did not answer on ${PIPELINE_PORT} within 30 seconds.`);
+    stopPipelineServer(pipeline);
+    pipeline = null;
+    app.quit();
+    return;
+  }
+  log(`Background job server ready on ${PIPELINE_PORT}.`);
+}
+
 async function startup(): Promise<void> {
   if (!existsSync(join(APP_DIST, "index.html"))) {
     dialog.showErrorBox(
@@ -711,14 +775,16 @@ async function startup(): Promise<void> {
         loadApp();
         return;
       }
-      pipeline = await startPipelineServer({
-        cwd: ARCHIVE_HOME ?? PIPELINE_DIR,
-        entry: PIPELINE_ENTRY,
-        archiveHome: ARCHIVE_HOME,
-        archiveHost: REQUESTED_ARCHIVE_HOST,
-        port: PIPELINE_PORT,
-        onOutput: log,
-      });
+      const existing =
+        pipeline &&
+        (pipeline.child
+          ? pipeline.child.exitCode === null && pipeline.child.signalCode === null
+          : await isHealthy(PIPELINE_PORT));
+      if (existing) {
+        log(`Using the background job server already running on ${PIPELINE_PORT}.`);
+      } else {
+        pipeline = await startPipelineServer(pipelineStartOptions());
+      }
     } catch (err) {
       // Not fatal: the archive still reads from OneDrive and only generation
       // is unavailable — the same read-only path the phone takes. Said out
@@ -739,7 +805,7 @@ async function startup(): Promise<void> {
 
     const started = Date.now();
     const healthy = waitForHealthy(PIPELINE_PORT);
-    const child = pipeline.child;
+    const child = pipeline?.child;
     const exited = new Promise<false>((done) => {
       if (!child) return;
       if (child.exitCode !== null) return done(false);
@@ -782,7 +848,10 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (!mainWindow) return;
+    if (!mainWindow) {
+      if (BACKGROUND_MODE) void openForegroundFromBackground();
+      return;
+    }
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
     // Focusing alone reads as "the double-click did nothing", especially when
@@ -799,7 +868,9 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
 
-  void app.whenReady().then(startup);
+  void app.whenReady().then(() => {
+    initialStartup = BACKGROUND_MODE ? startBackground() : startup();
+  });
 
   /**
    * Say when a Chromium child dies, because otherwise this is silent.
@@ -819,6 +890,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("activate", () => {
+    if (BACKGROUND_MODE) {
+      if (!mainWindow) void openForegroundFromBackground();
+      return;
+    }
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 }

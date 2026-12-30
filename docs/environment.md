@@ -140,21 +140,22 @@ About a minute; the APK lands in
 ## Operations on this machine (2026-10-07)
 
 **The job server starts itself at sign-in.** `HKCU\...\Run\PhotoArchiveServer`
-→ `wscript serve-at-login.vbs` → hidden `serve-at-login.ps1` → `Start-Process
--WindowStyle Hidden` on `node dist/serve.js`. Enabled from Settings; the two
-generated scripts and `serve-at-login.trace` sit in `pipeline/` and are
-gitignored — machine state, like `.env`.
+→ `Photo Archive.exe --background`, the installed Electron app's own headless
+mode. It starts the bundled pipeline server without creating a BrowserWindow;
+a normal launch wakes that same single-instance process and opens the window on
+the server it already runs. Enabled from Settings > App; no VBScript,
+PowerShell or `wscript.exe` is involved. The desktop shell supplies the exact
+Run value through `PHOTO_ARCHIVE_BACKGROUND_COMMAND` (development includes the
+app directory argument too), and a packaged server started by the old VBS
+launcher detects its own `resources/app.asar` and migrates that registration.
 
-Verified on a real boot (2026-10-05): the trace reads `vbs started → ps1 started
-→ server answering` four seconds after logon, and the PowerShell **exits** —
-before this it blocked on `& node`, holding 51MB resident for two seconds of CPU
-a day. The server itself is ~90MB working set and about a minute of CPU a day.
+When the old `serve-at-login.vbs` / `serve-at-login.ps1` files still exist,
+enabling or migrating removes them after the new command is written.
 
-**If a sign-in ever leaves no server, read `pipeline/serve-at-login.trace`
-first**: it records whether the chain ran, when, and whether the replacement
-answered — the question that had no answer before (the first real boot produced
-no server and no trace of why). An empty trace means the Run key did not fire; a
-trigger that provably works here is a logon scheduled task.
+**If a sign-in ever leaves no server, read `desktop.log` in the archive home
+(`%APPDATA%\Photo Archive\desktop.log`) first**, then the pipeline's own
+`data/serve.log`; the desktop log records the background start, its health
+wait, and whether a foreground launch woke the window.
 
 **Restarting without a window**: Settings > Remote access > restart the archive
 server. It closes the listener *before* spawning — on Windows a replacement
